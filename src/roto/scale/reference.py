@@ -247,7 +247,8 @@ def run(record, args):
     dest, file = folder / "hierarchy.json", folder / "hierarchy.npz"
     if dest.exists():
         cached = load(dest)
-        if any(cached.get(k) != v for k, v in key.items()) or cached["output_sha256"] != file_hash(file):
+        if (any(cached.get(k) != v for k, v in key.items()) or cached["output_sha256"] != file_hash(file)
+                or cached.get("initial_sha256") != file_hash(folder / "hierarchy-start.npz")):
             raise FileExistsError("incompatible reference or output")
         return dict(clip=record["id"], reused=True)
     m, r = input_motion(root), robot()
@@ -262,6 +263,7 @@ def run(record, args):
     write_npz(folder / "hierarchy-start.npz", qpos=q0)
     export(file, q, m, r, {**key, "method": "document-inspired hierarchy control", "scale": "team"})
     dump(dest, dict(**key, warm_s=tic-start, solve_s=elapsed, output_sha256=file_hash(file),
+                    initial_sha256=file_hash(folder / "hierarchy-start.npz"),
                     initial=init, history=history, method="hierarchy", scale="team"))
     return dict(clip=record["id"], warm=round(tic-start, 2), lm=round(elapsed, 2), failed_qps=init["failed_qps"])
 

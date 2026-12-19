@@ -6,8 +6,9 @@ import numpy as np
 
 from ..quality.files import dump, export, load
 from ..quality.source import file_hash
-from ..retarget.clip import versions
+from ..retarget.clip import versions, write_npz
 from .motion import COSTS, MotionSolver
+from .seed import feasible, load_path
 from .study import execute, input_motion, parser, records, robot
 from .targets import SCALES, construct
 
@@ -15,17 +16,12 @@ from .targets import SCALES, construct
 def improve(record, scale, mode, args):
     root = args.out / record["id"]
     folder = root / scale
-    method = mode + ("" if not args.seed_scale else "-" + args.seed_scale)
-    source = root / (args.seed_scale or scale)
+    method = mode + ("" if not args.seed_scale else "-" + args.seed_scale) + (f"-{args.tag}" if args.tag else "")
     base = args.initial
-    initial = source / f"{base}.npz"
-    info = load(source / ("warm.json" if base == "initial" else f"{base}.json"))
     spec = load(root / "input.json")
-    if spec["input_record"] != record or info["source_hash"] != spec["human_sha256"]:
+    if spec["input_record"] != record:
         raise ValueError("incompatible source")
-    digest = file_hash(initial)
-    if digest != info["initial_sha256" if base == "initial" else "output_sha256"]:
-        raise ValueError("changed initial trajectory")
+    raw, digest, cost = load_path(root, f"{args.seed_scale or scale}/{base}")
     key = dict(version=args.version, input_record=record, source_hash=spec["human_sha256"], initial_sha256=digest,
                seed_scale=args.seed_scale or scale, seed=base, config=asdict(COSTS[mode]), method=method, scale=scale,
                max_iter=args.iterations)
@@ -37,16 +33,17 @@ def improve(record, scale, mode, args):
         return dict(clip=record["id"], method=method, scale=scale, reused=True)
     m, r = input_motion(root), robot()
     plan = construct(m, r)[scale]
-    with np.load(initial, allow_pickle=False) as z:
-        q0 = z["qpos"].astype(float)
     start = perf_counter()
     solver = MotionSolver(r, plan, COSTS[mode], human=m, max_iter=args.iterations)
+    q0 = feasible(solver, raw)
     q, log = solver.refine(q0)
     solve_s = perf_counter() - start
-    warm = load(source / "warm.json")["elapsed_s"]
+    trace = folder / (method + "-stages.npz")
+    write_npz(trace, initial=q0, refined=q)
     export(file, q, m, r, key)
     dump(dest, dict(**key, output_sha256=file_hash(file), solver=log, extra_s=solve_s,
-                    solve_s=solve_s + info.get("solve_s", 0.), warm_s=warm))
+                    max_projection_rad=np.max(np.abs(q0[:, 7:] - raw[:, 7:])), trace_sha256=file_hash(trace),
+                    solve_s=solve_s, warm_s=cost))
     return dict(clip=record["id"], method=method, scale=scale, iters=log["iterations"], reason=log["reason"],
                 extra_s=round(solve_s, 3))
 
@@ -55,11 +52,14 @@ def main():
     p = parser()
     p.add_argument("--methods", nargs="+", required=True, choices=COSTS)
     p.add_argument("--iterations", type=int, default=16)
-    p.add_argument("--initial", choices=["initial", "firm"], default="firm")
+    p.add_argument("--initial", default="firm")
+    p.add_argument("--tag", default="", help="suffix for paired initializations")
     p.add_argument("--seed-scale", choices=SCALES)
     args = p.parse_args()
     if args.iterations < 1:
         p.error("iterations must be positive")
+    if not args.initial.replace("-", "").isalnum() or (args.tag and not args.tag.replace("-", "").isalnum()):
+        p.error("use an alphanumeric method name or tag with optional hyphens")
     args.version = versions(robot())
     if args.version["git_dirty"]:
         p.error("use a clean commit")

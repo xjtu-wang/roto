@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .. import collision
+from .. import collision, kin
 from ..quality.evidence import Evidence, Policy, smooth, unit
 from .soft import SoftSolver, Weights
 from .targets import BODIES, LENGTHS
@@ -17,6 +17,9 @@ class MotionCost:
     proximity: float = 2400.     # preserve near-contact relationships in the original recording
     slow: float = .018          # smooth the velocity reference only
     gap_m: float = .012
+    base: float = 0.            # floating base position, m^-2
+    pelvis: float = 0.          # squared chordal angle precisions
+    chest: float = 0.
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -43,6 +46,12 @@ class MotionSolver(SoftSolver):
     def __init__(self, robot, mapping, cost, *, human, max_iter=20):
         super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
         self.motion_cost = cost
+        self.root = mapping.xyz[:, 0]
+        self.body_ids = np.array([self.model.body(n).id for n in BODIES[:2]])
+        self.rot_ids = np.repeat(self.body_ids, 3)
+        self.rot_weight = .5 * np.repeat([cost.pelvis, cost.chest], 9)
+        if cost.pelvis or cost.chest:
+            self.rot_goal = mapping.filtered_rotations(.05)[:, :2].transpose(0, 1, 3, 2).reshape(self.T, -1)
         evidence = Evidence(human, robot, Policy())
         self.trajectory = np.empty((self.T, 12))
         self.jac = np.empty((self.T, 12, self.nv))
@@ -73,6 +82,22 @@ class MotionSolver(SoftSolver):
         self.trajectory[t] = self.data.xpos[self.end_bodies].ravel()
         if with_jac:
             self.jac[t] = fr.bj.jacp[self.end_bodies].reshape(-1, self.nv)
+        cost = self.motion_cost
+        if cost.base:
+            e = self.data.xpos[self.body_ids[0]] - self.root[t]
+            fr.point += .5 * cost.base * float(e @ e)
+            if with_jac:
+                J = fr.bj.jacp[self.body_ids[0]]
+                fr.g += cost.base * (J.T @ e)
+                fr.H += cost.base * (J.T @ J)
+        if cost.pelvis or cost.chest:
+            axes = self.data.xmat[self.body_ids].reshape(-1, 3, 3).transpose(0, 2, 1).reshape(-1, 3)
+            e = axes.ravel() - self.rot_goal[t]
+            fr.point += .5 * float(self.rot_weight @ (e * e))
+            if with_jac:
+                J = kin.normal_jacobians(fr.bj, self.rot_ids, axes).reshape(-1, self.nv)
+                fr.g += J.T @ (self.rot_weight * e)
+                fr.H += J.T @ (self.rot_weight[:, None] * J)
         w = self.motion_cost.direction
         if w:
             arm = self.data.xpos[self.arm_bodies]
@@ -114,19 +139,26 @@ COSTS = {
                                   smoothness=5., root_smoothness=3.), .028, 520., 5000.),
     "steady": MotionCost(Weights(10000., 18000., stance_xy=3600., stance_z=30000.,
                                  smoothness=7., root_smoothness=3.), .05, 550., 4200.),
+    "body": MotionCost(Weights(32000., 64000., stance_xy=3800., stance_z=20000.,
+                               smoothness=7., root_smoothness=3.), .036, 550., 4200.,
+                       base=6400., pelvis=64., chest=80.),
 }
 
 
 def ablations(cost):
     """Remove one term at a time, leaving the measured seed, clock, references and SQP budget unchanged."""
     w = cost.tracking
-    return {
+    variants = {
         "velocity": replace(cost, horizon_s=0.),
         "direction": replace(cost, direction=0.),
         "proximity": replace(cost, proximity=0.),
         "support": replace(cost, tracking=replace(w, stance_xy=0., stance_z=0.)),
         "smoothing": replace(cost, tracking=replace(w, smoothness=1., root_smoothness=1.)),
     }
+    if cost.base or cost.chest or cost.pelvis:
+        variants.update(body=replace(cost, base=0., pelvis=0., chest=0.),
+                        base=replace(cost, base=0.), orientation=replace(cost, pelvis=0., chest=0.))
+    return variants
 
 
 for _name, _value in list(COSTS.items()):

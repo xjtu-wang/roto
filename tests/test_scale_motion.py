@@ -1,5 +1,6 @@
 """Whole-motion objective Jacobians, including the added inter-frame velocity rows."""
 import numpy as np
+import pytest
 
 import conftest
 from roto import kin, load_robot
@@ -9,13 +10,14 @@ from roto.scale.soft import SoftSolver
 from roto.scale.targets import construct
 
 
-def test_motion_derivative(tmp_path):
+@pytest.mark.parametrize("mode", ["motion", "body", "body-no-body"])
+def test_motion_derivative(tmp_path, mode):
     bvh = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
     r = load_robot("unitree_g1")
     row = dict(dataset="boneseed", path=bvh.name, sha256=file_hash(bvh), id="test", scene="flat")
     m = read(row, tmp_path, r, rig=conftest.RIG, realtime_fps=30.)
     target = construct(m, r)["team"]
-    settings = COSTS["motion"]
+    settings = COSTS[mode]
     a = MotionSolver(r, target, settings, human=m)
     b = SoftSolver(r, target, settings.tracking, human=m)
     q = np.tile(r.bind_qpos, (len(m.time), 1))
