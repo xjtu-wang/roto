@@ -65,10 +65,13 @@ def floor(scene, center):
 
 
 class Panels:
-    def __init__(self, human, paths, start, stop, size, labels):
+    def __init__(self, human, paths, start, stop, size, labels, signal=None):
         self.motion, self.start, self.stop = human, start, stop
         self.w, self.h = size
         self.labels = ["HUMAN"] + labels
+        self.signal = signal
+        self.chart_height = 100 if signal else 0
+        self.total_height = self.h + 96 + self.chart_height
         self.model = m = kin.load_model(load_robot("unitree_g1").model_path)
         self.poses = [read_export(path, m, human)[0] for path in paths]
         self.data = mj.MjData(m)
@@ -84,7 +87,13 @@ class Panels:
         heading = np.unwrap(np.arctan2(-yz[:, 0], yz[:, 1]))
         self.heading = float(np.rad2deg(heading[0]))
         self.base = p
-        self.fonts = font(19, True), font(15), font(14, True)
+        self.fonts = font(19, True), font(15), font(14, True), font(14), font(16, True)
+        if self.signal:
+            values = signal["values"][:, start:stop]
+            low = min(np.min(values), 0.)
+            high = max(np.max(values), low + .01)
+            self.graph = (values - low) / (high - low)
+            self.limits = low, high
 
     def camera(self, view):
         cam = mj.MjvCamera()
@@ -94,19 +103,45 @@ class Panels:
         p = self.base
         if view == "feet":
             p = p[:, [7, 8, 10, 11]]
+            if self.signal and "markers" in self.signal:
+                p = self.signal["markers"][:, self.start:self.stop].transpose(1, 0, 2)
         lo, hi = p.min((0, 1)), p.max((0, 1))
         lo[2] = min(lo[2] - .07, -.11)
         hi[2] += .24
         center = (hi + lo) / 2
         cam.lookat[:] = center
         extent = np.linalg.norm(hi[:2] - lo[:2])
-        span = max(hi[2] - lo[2], extent * self.h / self.w + .22, .72 if view == "feet" else 1.76)
+        span = max(hi[2] - lo[2], extent * self.h / self.w + .22, .68 if view == "feet" else 1.76)
         cam.distance = 1.12 * span / (2 * np.tan(np.deg2rad(self.model.vis.global_.fovy / 2)))
         return cam
 
+    def chart(self, draw, i, t):
+        """A shared physical scale across columns. The cursor follows the exact pose shown in this frame."""
+        y = self.h + 48
+        x0, x1 = i * self.w + 18, (i + 1) * self.w - 18
+        values = self.signal["values"]
+        value = f"{values[i, t]:.1f} {self.signal['unit']}"
+        draw.rectangle((x0 - 18, y, x1 + 17, y + self.chart_height - 1), fill="#20354A")
+        draw.text((x0, y + 9), self.signal["title"], "#D3E5F0", self.fonts[2])
+        draw.text((x1, y + 7), value, "#FFFFFF", self.fonts[4], anchor="ra")
+        x0 += 42
+        for v, h in zip(self.limits, (y + 86, y + 38)):
+            draw.text((x0 - 7, h - 1), f"{v:.0f}", "#98B7CD", self.fonts[3], anchor="rm")
+            draw.line((x0, h, x1, h), "#38536A", 1)
+        count = self.stop - self.start
+        axis = np.linspace(x0, x1, count)
+        pts = list(zip(axis.tolist(), (y + 86 - self.graph[i] * 48).tolist()))
+        draw.line(pts, fill="#92C9CA", width=2)
+        u, v = pts[t - self.start]
+        draw.line(pts[:t - self.start + 1], fill="#31E1CA", width=3)
+        draw.line((u, y + 33, u, y + 91), "#FDB76F", 2)
+        draw.ellipse((u - 4, v - 4, u + 4, v + 4), fill="#FFF2D9")
+        if i:
+            draw.line((x0 - 60, y, x0 - 60, y + self.chart_height), NAVY, 2)
+
     def frame(self, t, view):
         cam = self.camera(view)
-        image = Image.new("RGB", (3 * self.w, self.h + 96), NAVY)
+        image = Image.new("RGB", (3 * self.w, self.total_height), NAVY)
         draw = ImageDraw.Draw(image)
         info = self.motion.meta["record"]
         title = f"{info['dataset'].upper()}   /   {info['id'].upper()}   /   {view.upper()}"
@@ -132,6 +167,12 @@ class Panels:
                     else:
                         g.rgba[:] = INK if any(k in name for k in ("knee", "hip", "elbow", "pitch")) else GREY
             floor(scene, cam.lookat)
+            if self.signal and "markers" in self.signal:
+                p = self.signal["markers"][i, t]
+                geom(scene, mj.mjtGeom.mjGEOM_SPHERE, [.012] * 3, p, (1., .69, .04, 1.))
+                if view == "feet":
+                    ref = p * [1., 1., 0.]
+                    line(scene, ref, p, .003, (1., .69, .04, 1.))
             im = Image.fromarray(self.renderer.render())
             x = i * self.w
             image.paste(im, (x, 48))
@@ -139,7 +180,9 @@ class Panels:
             draw.text((x + 22, 65), label, "white", self.fonts[2])
             if i:
                 draw.line((x, 48, x, self.h + 48), NAVY, width=2)
-        y = self.h + 67
+            if self.signal:
+                self.chart(draw, i, t)
+        y = self.total_height - 29
         draw.ellipse((20, y - 3, 30, y + 7), "#10B6B7")
         draw.text((38, y - 6), "LEFT", "#EEF5F9", self.fonts[1])
         draw.ellipse((102, y - 3, 112, y + 7), "#FF6B38")
@@ -147,7 +190,7 @@ class Panels:
         draw.text((image.width - 16, y - 6), "FIXED CAMERA     0.20 m GRID     30 fps", "#BBD0DA",
                   self.fonts[1], anchor="ra")
         fraction = (t - self.start + 1) / (self.stop - self.start)
-        draw.rectangle((0, self.h + 91, round(fraction * image.width), self.h + 96), fill="#14B6B3")
+        draw.rectangle((0, self.total_height - 5, round(fraction * image.width), self.total_height), fill="#14B6B3")
         return image
 
     def close(self):
@@ -155,11 +198,13 @@ class Panels:
 
 
 def render(human, first, second, out, *, peak=None, seconds=1., view="front", blind=False, seed=13,
-           labels=None, size=(480, 512), still=False):
+           labels=None, size=(480, 512), still=False, signal=None):
     motion = Motion.load(human)
     n, fps = len(motion.time), motion.source.fps
     if peak is not None and not 0 <= peak < n:
         raise ValueError("peak outside clip")
+    if seconds <= 0:
+        raise ValueError("duration must be positive")
     radius = round(seconds * fps)
     start, stop = (0, n) if peak is None else (max(0, peak - radius), min(n, peak + radius + 1))
     peak = (start + stop) // 2 if peak is None else peak
@@ -169,25 +214,29 @@ def render(human, first, second, out, *, peak=None, seconds=1., view="front", bl
     if blind:
         if hashlib.sha256(f"{seed}/{human.parent.name}".encode()).digest()[0] % 2:
             paths, order = paths[::-1], order[::-1]
+            if signal:
+                signal = {k: a[[0, 2, 1]] if k in ("markers", "values") else a for k, a in signal.items()}
         labels = ["A", "B"]
     else:
         labels = order
-    panels = Panels(motion, paths, start, stop, size, labels)
+    panels = Panels(motion, paths, start, stop, size, labels, signal)
     frames = np.clip([peak - 6, peak - 1, peak, peak + 6], start, stop - 1)
     views = ["front", "side", "top" if view != "feet" else "feet"]
     try:
         if not still:
             command = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
-                       "-s", f"{3 * size[0]}x{size[1] + 96}", "-r", str(fps), "-i", "-", "-an", "-c:v", "libx264",
-                       "-threads", "3", "-pix_fmt", "yuv420p", "-crf", "16", "-movflags", "+faststart",
-                       str(out / "compare.mp4")]
+                       "-s", f"{3 * size[0]}x{panels.total_height}", "-r", str(fps), "-i", "-", "-an",
+                       "-c:v", "libx264", "-threads", "3", "-pix_fmt", "yuv420p", "-crf", "16",
+                       "-movflags", "+faststart", str(out / "compare.mp4")]
             with subprocess.Popen(command, stdin=subprocess.PIPE) as enc:
                 for t in range(start, stop):
                     enc.stdin.write(panels.frame(t, view).tobytes())
                 enc.stdin.close()
                 if enc.wait():
                     raise RuntimeError("ffmpeg failed")
-        w, h = 3 * size[0] // 2, (size[1] + 96) // 2
+        w, h = 3 * size[0] // 2, panels.total_height // 2
+        if view not in views:
+            panels.frame(peak, view).save(out / "peak.png")
         sheet = Image.new("RGB", (w * len(views), h * len(frames)))
         for i, t in enumerate(frames):
             for j, angle in enumerate(views):
