@@ -81,7 +81,8 @@ class Refiner:
         self.tether = (1.5 + 90. * (1. - self.taper) ** 2)[:, None] * np.r_[np.full(3, 30.), np.ones(sv.nv - 3)]
         self.reference = verifier.r.q[self.begin:self.end].copy()
         # Always include original offending fractions, even if a step slows the interval down.
-        samples = verifier.r.samples
+        r = verifier.r
+        samples = r.samples[(r.low < .0004) | (r.gap < .002)]
         self.grid = {t: set(samples[(samples > t + self.begin) & (samples < t + self.begin + 1)] - t - self.begin)
                      for t in range(sv.T - 1) if np.any(self.active[t:t + 2])} if modules.geometry else {}
 
@@ -222,6 +223,8 @@ class Refiner:
                     break
             if log["accepted"] and (log["max_step"] < 2.e-4 or (
                     bad <= HARD_TOL and old_bad <= HARD_TOL and old_loss - loss < 1.e-5 * abs(old_loss))):
+                break
+            if len(history) >= 3 and not any(h["accepted"] for h in history[-3:]):
                 break
             delta = min(delta * 1.3, .18) if log["accepted"] and alpha == 1 else delta * .55
             if delta < .001:

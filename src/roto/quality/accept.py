@@ -33,6 +33,10 @@ def guard(base, candidate):
             reasons.append("new_or_moved:" + kind + ":" + event["part"])
         elif event["value"] > max(x["value"] for x in similar) + RESOLUTION[kind]:
             reasons.append("worse:" + kind + ":" + event["part"])
+        elif kind in ("ground", "self") and "duration_s" in event.get("evidence", {}):
+            prior = sum(x["evidence"]["duration_s"] for x in similar)
+            if event["evidence"]["duration_s"] > prior + 1.e-8:
+                reasons.append("longer:" + kind + ":" + event["part"])
     for metric, budget in GUARDS.items():
         old, new = base["metrics"][metric], candidate["metrics"][metric]
         if old is None:
@@ -57,13 +61,30 @@ def guard(base, candidate):
     return sorted(set(reasons))
 
 
-def compare(original, best, candidate, targets):
+def residual_depth(replay, event):
+    """A threshold crossing of a few microns is insufficient evidence of a geometric improvement."""
+    r, g = replay.r, replay.g
+    interval = (r.samples >= event["start"]) & (r.samples <= event["stop"])
+    for (kind, idx), (depth, _) in r.penetrations.items():
+        if kind != event["kind"]:
+            continue
+        part = g.names[idx] if kind == "ground" else "/".join(g.names[b] for b in g.pairs.body_pairs[idx])
+        if part == event["part"]:
+            return float(depth[interval].max(initial=0.))
+    return 0.
+
+
+def compare(original, best, candidate, targets, *, replay=None):
     """No new or migrated errors, no regression relative to either reference, then a measurable targeted gain."""
     reasons = sorted(set(guard(original, candidate) + guard(best, candidate)))
-    fixed, improved = [], []
+    fixed, improved, marginal = [], [], []
     for e in targets:
         remaining = active(candidate["events"], [e])
         if not remaining:
+            if replay is not None and e["kind"] in ("ground", "self"):
+                if e["value"] - residual_depth(replay, e) <= RESOLUTION[e["kind"]]:
+                    marginal.append(e["id"])
+                    continue
             fixed.append(e["id"])
             continue
         before = e["stop"] - e["start"] + 1
@@ -75,7 +96,7 @@ def compare(original, best, candidate, targets):
             improved.append(e["id"])
     if not fixed and not improved:
         reasons.append("no_measurable_gain")
-    return dict(accepted=not reasons, reasons=reasons, cleared=fixed, improved=improved)
+    return dict(accepted=not reasons, reasons=reasons, cleared=fixed, improved=improved, marginal=marginal)
 
 
 def family(e):

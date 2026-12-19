@@ -70,6 +70,9 @@ def retry_modules(category, attempts, ids):
         reasons = failed[-1]["reasons"]
         if any("float" in r or "slip" in r or r.startswith("support:") for r in reasons):
             module = replace(module, support=True)
+    if failed and category == "support":
+        if any(r.startswith(("phase:", "attenuation:")) for r in failed[-1]["reasons"]):
+            module = replace(module, preserve_lift=True)
     return module
 
 
@@ -177,7 +180,7 @@ def run_arm(v, original, initial, out, mode, seconds, provenance, *, force_modul
                 trial = copy.copy(current)
                 record = trial.check(candidate)
                 dump(candidate.with_suffix(".json"), record)
-                verdict = compare(original, best, record, targets)
+                verdict = compare(original, best, record, targets, replay=trial)
                 verdict.update(file=candidate.name, fraction=alpha, sha256=record["export_sha256"],
                                max_changed_rad=float(np.abs(proposal[:, 7:] - old[:, 7:]).max()))
                 if time.perf_counter() >= deadline:

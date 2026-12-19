@@ -50,6 +50,7 @@ class Modules:
     relations: bool = False  # V6
     weight: float = 1.
     endpoints: bool = False
+    preserve_lift: bool = False
 
 
 def activity_weights(motion, adaptive):
@@ -134,6 +135,8 @@ class Tasks:
             self.support()
         if self.m.peaks:
             self.peaks()
+        if self.m.preserve_lift:
+            self.preserve_lift()
         if self.m.relations:
             self.relations()
         return self.value, self.rows
@@ -167,6 +170,34 @@ class Tasks:
                 self.ls([] if self.rows is None else [(pos, J[i][2])], .002 - p[i, 2],
                         self.m.weight * 3200. * w[i])
 
+    def height(self, t, name):
+        """Match the actual lowest sole corner and/or hip height used by the event measurement."""
+        jac = self.rows is not None
+        val, row = 0., np.zeros(self.sv.nv) if jac else None
+        if name.endswith("_lift"):
+            side = int(name.startswith("right"))
+            corners = [self.fk.point(t, self.feet[side], pt) for pt in self.sole[side]]
+            p, j = min(corners, key=lambda x: x[0][2])
+            val, row = p[2], j[2] if jac else None
+        if name == "squat" or "relative" in name:
+            for s in SIDES:
+                x, j = self.fk.point(t, s + "_hip_pitch_link")
+                val -= .5 * x[2]
+                if jac:
+                    row = row - .5 * j[2]
+        return val, row
+
+    def preserve_lift(self):
+        """After a phase regression, anchor the retained shape of the nearby leg and hip peaks."""
+        for ev in self.previous["peaks"]:
+            name, frame = ev["kind"], ev["frame"]
+            if name != "squat" and not name.endswith("_lift"):
+                continue
+            for i in range(max(self.begin, frame - 4), min(self.end, frame + 5)):
+                t = i - self.begin
+                height, row = self.height(t, name)
+                self.ls([(t * self.sv.nv, row)], self.references[name][i] - height, 8000.)
+
     def peaks(self):
         jac = self.rows is not None
         for ev in self.previous["peaks"]:
@@ -183,20 +214,8 @@ class Tasks:
                 t, off = i - self.begin, (i - self.begin) * self.sv.nv
                 weight = self.m.weight * 2400. * np.exp(-.5 * ((i - frame) / 1.15) ** 2)
                 goal = self.references[name][i] + shortfall
-                if name.endswith("_lift"):
-                    parts = [self.fk.point(t, self.feet[side], pt) for pt in self.sole[side]]
-                    p, J = min(parts, key=lambda x: x[0][2])
-                    val, row = p[2], J[2] if jac else None
-                    if "relative" in name:
-                        for s in SIDES:
-                            x, j = self.fk.point(t, s + "_hip_pitch_link")
-                            val -= .5 * x[2]
-                            if jac:
-                                row = row - .5 * j[2]
-                elif name == "squat":
-                    points = [self.fk.point(t, s + "_hip_pitch_link") for s in SIDES]
-                    val = -np.mean([p[0][2] for p in points])
-                    row = -np.mean([p[1][2] for p in points], axis=0) if jac else None
+                if name.endswith("_lift") or name == "squat":
+                    val, row = self.height(t, name)
                 elif name == "turn":
                     a, A = self.fk.point(t, "left_shoulder_roll_link")
                     b, B = self.fk.point(t, "right_shoulder_roll_link")

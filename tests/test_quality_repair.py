@@ -1,5 +1,6 @@
 """Decision gates and window isolation for the optional repair layer."""
 from copy import deepcopy
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -55,6 +56,17 @@ def test_cumulative_guard_and_window_merging():
     assert windows(report([contact]), 30.)[0]["last"] == 88
 
 
+def test_marginal_depth_crossing_and_longer_penetration_are_not_gains():
+    e = dict(event(4, 1.04), evidence=dict(duration_s=.015))
+    base = report([e])
+    r = SimpleNamespace(samples=np.array([3., 3.5, 4.]), penetrations={("ground", 0): (np.array([0., .97, 0.]), {})})
+    replay = SimpleNamespace(r=r, g=SimpleNamespace(names=["foot"]))
+    v = compare(base, base, report([]), [e], replay=replay)
+    assert not v["accepted"] and v["marginal"] == ["4"]
+    longer = report([dict(e, value=.80, evidence=dict(duration_s=.025))])
+    assert "longer:ground:foot" in compare(base, base, longer, [e])["reasons"]
+
+
 def test_sparse_rows_share_a_contact_anchor():
     rows = Rows(6)
     rows.add([(0, np.eye(2)), (4, -np.eye(2))], [0., 0.], [0., 0.])
@@ -81,6 +93,8 @@ def test_retracts_pose_in_tangent_space_and_enables_contact_after_regression():
     m = retry_modules("peak", attempts, ["id"])
     assert m.geometry and m.peaks and m.support and m.weight == .5
     assert not retry_modules("peak", attempts, ["other"]).support
+    attempts[0]["reasons"] = ["phase:left_relative_lift"]
+    assert retry_modules("support", attempts, ["id"]).preserve_lift
 
 
 def test_sparse_qp_obeys_both_signs_equalities_and_timeout():
