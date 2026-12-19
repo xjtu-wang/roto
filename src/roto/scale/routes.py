@@ -142,6 +142,28 @@ def choose(costs, count, whole):
     return cheapest(subset, whole=whole)
 
 
+def rescore(sv, nodes, q, costs):
+    """Only change positive clearance in node ranking. Leave the solver, all edges and all poses unchanged."""
+    narrow = np.minimum(sv.margin, .002)
+    parts = np.empty((*q.shape[:2], 3))
+    for i, t in enumerate(nodes):
+        for j, pose in enumerate(q[i]):
+            d = sv.frame(t, pose, False, sv.cfg.coll_margin).dist
+            parts[i, j] = [sv.cfg.w_coll * np.maximum(0., m - d).sum() for m in (sv.margin, narrow, 0.)]
+    new = Costs(costs.node + (parts[..., 1] - parts[..., 0]), costs.edge, costs.triple)
+    return new, parts
+
+
+def breakdown(costs, route, penalties):
+    i, k = np.arange(len(costs.node)), route.pick
+    a = costs.node[i, k].sum()
+    b = costs.edge[i[:-1], k[:-1], k[1:]].sum()
+    c = costs.triple[i[:-2], k[:-2], k[1:-1], k[2:]].sum()
+    if not np.isclose(a+b+c, costs.value(k)):
+        raise ArithmeticError("decomposition mismatch")
+    return dict(node=a, edge=b, acceleration=c, clearance=penalties[i, k].sum(0), total=a+b+c)
+
+
 def candidates(root, plans, sv, human):
     validate_g1(sv.model)
     if human.source.fps != 120.:
@@ -207,7 +229,7 @@ def solve(record, mode, args):
     if (meta["sha256"] != file_hash(archive) or meta["source_hash"] != key["source_hash"]
             or meta["input_record"] != record or meta["weights"] != key["weights"]):
         raise ValueError("candidate bank mismatch")
-    label = "bank-" + mode
+    label = ("rescore-" if args.narrow else "bank-") + mode
     file, dest = folder / (label + ".npz"), folder / (label + ".json")
     bank, search = mode.split("-")
     count = BANKS[bank]
@@ -223,7 +245,16 @@ def solve(record, mode, args):
         nodes, q = z["nodes"], z["q"]
         costs = Costs(z["node"], z["edge"], z["triple"])
     tic = perf_counter()
-    route = choose(costs, count, search == "whole")
+    details = {}
+    if args.narrow:
+        old = choose(costs, count, search == "whole")
+        reduced, margins = rescore(sv, nodes, q, costs)
+        route = choose(reduced, count, search == "whole")
+        details = dict(original=breakdown(costs, old, margins), fixed=breakdown(reduced, old, margins),
+                       reranked=breakdown(reduced, route, margins), original_at_new=breakdown(costs, route, margins),
+                       changed=int(np.count_nonzero(route.pick != old.pick)))
+    else:
+        route = choose(costs, count, search == "whole")
     if route.pick is None:
         # The rate-feasible native path is part of all banks. Never relax a hard edge limit.
         raise RuntimeError(f"disconnected pose bank at node {route.first_break}")
@@ -244,6 +275,7 @@ def solve(record, mode, args):
     dump(dest, dict(**key, output_sha256=file_hash(file), trace_sha256=file_hash(trace), solver=solver,
                     solve_s=solve_s, warm_s=shared+selection_s, selection_s=selection_s, unused_s=unused,
                     objective=route.cost, switches=switches, occupancy=np.bincount(route.pick, minlength=count),
+                    rescoring=details,
                     max_projection_rad=np.max(np.abs(q0[:, 7:] - interp[:, 7:]))))
     return dict(clip=record["id"], method=label, switches=switches, cost=round(route.cost, 2),
                 seconds=round(solve_s, 2), iters=solver["iterations"])
@@ -252,6 +284,7 @@ def solve(record, mode, args):
 def main():
     p = parser()
     p.add_argument("--stages", nargs="+", choices=("make", *MODES), default=["make", *MODES])
+    p.add_argument("--narrow", action="store_true", help="cap only the bank scoring margin at 2 mm")
     args = p.parse_args()
     args.version = versions(robot())
     if args.version["git_dirty"] or len(set(args.stages)) != len(args.stages):

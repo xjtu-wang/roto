@@ -66,3 +66,24 @@ def test_high_confidence_on_wrong_stationary_branch_is_unsafe():
     assert delta["prior"] < 0. < delta["aware"]
     matched = MotionSolver(r, target, COSTS["aware"], human=target.motion, seed=truth)
     assert matched.trust[20, 15] > .99
+
+
+def test_positive_clearance_can_reverse_an_exact_fk_ranking():
+    from roto.scale.controls import elbow_orbit
+    from roto.scale.routes import choose, energies, rescore
+    r = load_robot("unitree_g1")
+    orbit = elbow_orbit(r)
+    exact = known(r, np.tile(orbit[0], (41, 1)))
+    solver = SoftSolver(r, exact, PRESETS["firm"])
+    original = solver.margin.copy()
+    nodes = np.arange(0, 41, 5)
+    q = np.tile(orbit[[0, -1]], (len(nodes), 1, 1))
+    costs = energies(solver, exact.motion, exact, nodes, q)
+    small, penalties = rescore(solver, nodes, q, costs)
+    np.testing.assert_array_equal(costs.edge, small.edge)
+    np.testing.assert_array_equal(costs.triple, small.triple)
+    np.testing.assert_array_equal(solver.margin, original)
+    np.testing.assert_array_equal(penalties[..., 2], 0.)
+    for whole in (False, True):
+        np.testing.assert_array_equal(choose(costs, 2, whole).pick, 1)
+        np.testing.assert_array_equal(choose(small, 2, whole).pick, 0)
