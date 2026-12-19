@@ -61,6 +61,7 @@ print(record["qa"])
 - [cli.md](cli.md): the `roto` command
 - [output.md](output.md): the npz, the solver info, the summary line, the QA record
 - [formulation.md](formulation.md): the cost, the hard constraints, the solver, the known limitations
+- [G1 kinematic quality](kinematic_quality.md) covers individual clips, frozen comparisons and repair
 - [development.md](development.md): layout, tests, lint, docs build, tools
 - [gallery.md](gallery.md): the comparison gallery: the tools, their versions, the clips and the measures
 - [api.rst](api.rst): the API reference

@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- `python -m roto.quality` checks one G1 recording and retains both the original and the best export. The
+  [study driver](docs/kinematic_quality.md) reproduces the original solver in an isolated tree, seals the
+  comparison, checks dense subframes and reports short residual errors after repair.
 - The optional `quality` dependency group supports G1 motion experiments. Freeze source clocks and slot targets
   for SOMA BVH, LAFAN1 and AMASS SMPL-X, verify exported motions with fresh FK, and inspect synchronized replays.
   Targeted repair compares local constrained solves against continuation under the same time cap.

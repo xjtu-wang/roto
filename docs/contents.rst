@@ -12,6 +12,7 @@ roto documentation
    cli
    output
    formulation
+   kinematic_quality
    development
    gallery
    api

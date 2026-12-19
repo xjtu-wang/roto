@@ -18,6 +18,10 @@ A source needs its binding in the robot's asset directory: `soma_targets.npz` fo
 PARC ([docs/robots.md](docs/robots.md)). SOMA BVH also needs the SOMA rig of BONES-SEED, which `roto prepare` builds
 from your own BONES-SEED download ([Install](#install)).
 
+This branch also provides an opt-in [G1 kinematic quality workflow](docs/kinematic_quality.md) for BONES-SEED,
+LAFAN1 and AMASS SMPL-X. It replays exported trajectories, compares IK paths and retries localized defects.
+The regular `roto` commands keep the original solver and output contract.
+
 ## Install
 
 Linux x86_64 with AVX2 and FMA, [uv](https://docs.astral.sh/uv/) and a C++ toolchain (gcc, g++, make, patch):
@@ -106,6 +110,19 @@ uv run roto run_parc --release RELEASE --out OUT --workers N
 `prepare` builds the SOMA rig once. `--robot` takes a robot name or an asset directory path. `run` and `run_parc`
 solve each clip in its own process.
 [docs/cli.md](docs/cli.md) gives every option.
+
+### Check one G1 clip
+
+Run from this checkout with the optional quality dependencies. Use a fresh output directory.
+
+```sh
+uv sync --locked --group quality
+.venv/bin/python -m roto.quality CLIP.bvh --dataset lafan --out out/check
+```
+
+Read `out/check/result.json`. Only a passing, independently rechecked trajectory goes to `out/check/library/`.
+Exit status 2 can indicate a completed run with a failed or review-only clip. See
+[the workflow guide](docs/kinematic_quality.md) for the other source formats, the study driver and diagnostic films.
 
 ## Output
 

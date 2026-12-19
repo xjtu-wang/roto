@@ -2,11 +2,13 @@
 
 ## Layout
 
-The package has three layers above its core; imports point down only. `tests/test_api.py` checks that `import roto`,
+The command and optional quality workflow sit above the readers, retargeter and core. Imports point down only.
+`tests/test_api.py` checks that `import roto`,
 the core and `roto.retarget` load no module above them.
 
 ```
 roto.cli         the roto command; imports any layer, and only the tests import it
+roto.quality     optional G1 study and replay tools, loaded explicitly
 roto.datasets    the motion readers; import the core and roto.retarget
 roto.retarget    the retarget formulation; imports the core only
 roto (core)      kin, collision, ground, hull, ocp and the C++ module _core; numpy, scipy and mujoco only
@@ -23,6 +25,7 @@ src/roto/
   hull.py         the convex hull distance of the collider and hand-hull tools
   ocp.py          the HPIPM step QPs: the trajectory QP of the SQP and the one-frame QP of the warm start
   cli.py          the roto command and the drivers of run and run_parc
+  quality/        G1 source adapters, whole-pose search, independent replay, local repair and reporting
   retarget/       problem.py (Source, Problem, Robot), clip.py (Clip, build_problem, solve_clip), config.py
                   (SqpConfig), solver.py (the SQP), warm.py (the warm start), contacts.py (the ground contact
                   rule), qa.py (the QA record)
@@ -31,6 +34,7 @@ src/roto/
 cpp/              the C++ of roto._core, the HPIPM patch and the license texts of the linked code
 tools/            the scripts that build the asset files and the fixture clip of the tests
 scripts/bench.py  the speed bench
+scripts/quality_* optional G1 study, source sampling, reference checks, calibration and controls
 examples/         the quickstarts and one script per source
 tests/            the pytest suite; tests/data/soma_ref.npz is the fixture clip, soma_rig.npz its SOMA rig
 ```
@@ -42,6 +46,8 @@ uv run pytest -q -n 16            # 16 processes (pytest-xdist); a test on real 
 ```
 
 `uv sync` installs the default group `dev`: pytest, pytest-xdist and ruff ([installation.md](installation.md#steps)).
+Use `uv sync --locked --group quality --group doc` and `.venv/bin/pytest` to include the optional constrained
+repair and diagnostic tests. See [G1 kinematic quality](kinematic_quality.md).
 
 The tests on real data read their data from environment variables (`tests/conftest.py`). With the variable unset or
 the data absent, the test skips with a reason ending in `(set ROTO_<VAR>)`.
