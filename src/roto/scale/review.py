@@ -101,6 +101,32 @@ def branch_counts(report):
                 world=len(native)+extra)
 
 
+def issues(report):
+    """Source and geometry alarms for the common clock. The 30 Hz surface endpoint rule is diagnostic only."""
+    reasons = Counter(e["kind"] for e in report["events"] if e["kind"] != "endpoint")
+    if not report["source_floor_known"]:
+        reasons["floor_unknown"] += 1
+    count = branch_counts(report)
+    if count["world"]:
+        reasons["branch"] = count["world"]
+    return dict(reasons)
+
+
+def validate(report, policy):
+    """Guard against a stale or inconsistent pass flag, including a missed hard violation."""
+    alarms = issues(report)
+    if (report["branch_counts"] != branch_counts(report) or report["issues"] != alarms
+            or report["quality_pass"] != (not alarms) or report["policy"] != policy.fingerprint
+            or report["settings"] != asdict(policy)):
+        raise ValueError("inconsistent replay verdict")
+    metrics = report["metrics"]
+    for key, limit in (("ground", policy.ground_mm), ("self", policy.collision_mm),
+                       ("velocity", policy.speed_tol), ("limit", policy.limit_rad), ("tendon", policy.limit_rad)):
+        maximum = metrics[key+("_max_mm" if key in ("self", "ground") else "_max")]
+        if maximum is None or not np.isfinite(maximum) or maximum < 0. or (maximum > limit) != (key in alarms):
+            raise ValueError(f"{key} measurement conflicts with its alarms")
+
+
 def measure(v, report, targets, scale):
     """All FK comes from the reloaded float32 export. Measurements have no access to optimizer residuals."""
     r, m = v.r, report["metrics"]
@@ -144,15 +170,9 @@ def measure(v, report, targets, scale):
         m[label + "_deg"] = summary(traces[label])
     report["speed_peaks"] = speed_peaks(v.t, common, actual)
     report["branch_review"] = extended_branches(v)
-    # The older surface alarm is diagnostic only. There is no hard endpoint threshold in this study.
-    reasons = Counter(e["kind"] for e in report["events"] if e["kind"] != "endpoint")
-    if not report["source_floor_known"]:
-        reasons["floor_unknown"] += 1
     report["branch_counts"] = branch_counts(report)
-    if report["branch_counts"]["world"]:
-        reasons["branch"] = report["branch_counts"]["world"]
-    report["issues"] = dict(reasons)
-    report["quality_pass"] = not reasons
+    report["issues"] = issues(report)
+    report["quality_pass"] = not report["issues"]
     return traces
 
 
@@ -184,6 +204,7 @@ def review(record, scale, mode, args):
         if (old["version"] != args.version or old["export_sha256"] != meta["output_sha256"]
                 or old["policy"] != args.cfg.fingerprint or file_hash(trace_file) != old["trace_sha256"]):
             raise FileExistsError("stale review, choose a new label")
+        validate(old, args.cfg)
         return dict(clip=tag, method=f"{scale}/{mode}", reused=True)
     start = perf_counter()
     motion = input_motion(root)
@@ -204,6 +225,7 @@ def review(record, scale, mode, args):
     report.update(method=mode, scale=scale, dataset=record["dataset"], split=record["split"], group=record["group"],
                   version=args.version, source_hash=meta["source_hash"], settings=asdict(args.cfg), review_s=total,
                   trace_sha256=file_hash(trace_file), solve_s=meta["solve_s"], warm_s=warm_s)
+    validate(report, args.cfg)
     dump(path, report)
     return dict(clip=tag, method=f"{scale}/{mode}", issues=report["issues"], seconds=round(total, 3))
 

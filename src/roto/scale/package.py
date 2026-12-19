@@ -10,7 +10,6 @@ import hashlib
 import io
 import json
 import tempfile
-from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,6 +47,8 @@ def _settings(root):
     scales, controls, dense = cfg["scales"], cfg["controls"], cfg["dense"] is not None
     _check(scales and set(scales) <= set(SCALES) and len(scales) == len(set(scales)), "scales")
     _check(isinstance(controls, bool) and not cfg["input"]["version"]["git_dirty"], "unrecorded experiment")
+    v = cfg["input"]["version"]
+    _check(v.get("git_commit") or v.get("implementation_sha256"), "missing implementation ID")
     # Match the recorded cost and reference against each solver receipt below. New optional solver
     # fields must not alter an older, already-completed study's recorded settings.
     _match(cfg, "settings", profile=pipeline.PROFILE, policy=asdict(pipeline.REGULAR),
@@ -88,17 +89,11 @@ def _review(folder, method, cfg, record, motion, source, digest, model_hash, *, 
     name = folder/("dense" if dense else "review")/method
     result = load(name.with_suffix(".json"))
     data = name.with_suffix(".npz")
-    count = review.branch_counts(result)
-    issues = Counter(e["kind"] for e in result["events"] if e["kind"] != "endpoint")
-    if not result["source_floor_known"]:
-        issues["floor_unknown"] += 1
-    if count["world"]:
-        issues["branch"] = count["world"]
+    review.validate(result, policy)
     _match(result, name, version=cfg["input"]["version"], clip=record["id"], scale=folder.name, method=method,
            dataset=record["dataset"], split=record["split"], group=record["group"], settings=asdict(policy),
            policy=policy.fingerprint, source_hash=source, model_sha256=model_hash, export_sha256=digest,
-           trace_sha256=file_hash(data), frames=len(motion.time), duration_s=motion.time[-1],
-           branch_counts=count, issues=dict(issues), quality_pass=not issues)
+           trace_sha256=file_hash(data), frames=len(motion.time), duration_s=motion.time[-1])
     with np.load(data, allow_pickle=False) as z:
         _check(np.array_equal(z["time"], motion.time) and np.array_equal(z["source_frame"], motion.source_frame), name)
         samples = z["samples"]

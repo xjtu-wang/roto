@@ -9,6 +9,7 @@ from time import perf_counter
 
 import numpy as np
 
+from .. import _core
 from ..quality.evidence import Policy
 from ..quality.files import clean, dump, load
 from ..quality.source import file_hash
@@ -77,7 +78,7 @@ def arguments(argv=None):
         p.error("provide the rig matching this BONES-SEED release with --rig")
     if any(r["dataset"] == "amass" for r in rows) and not (args.smplx and args.smplx.is_dir()):
         p.error("provide the model directory with --smplx")
-    if any(r.get("scene", "flat") != "flat" for r in rows):
+    if any(r["scene"] != "flat" for r in rows):
         p.error("the G1 floor checks in this study assume flat ground")
     return args, rows
 
@@ -193,9 +194,11 @@ def index_record(record, scale, args):
     method = final_name(scale)
     folder = args.out / record["id"] / scale
     row = state(record, scale, method, args)
+    review.validate(load(folder/"review"/(method+".json")), REGULAR)
     dense = None
     if args.dense:
         dense = load(folder / "dense" / (method+".json"))
+        review.validate(dense, DENSE)
         if (dense["export_sha256"] != row["exported"] or dense["policy"] != DENSE.fingerprint
                 or dense["trace_sha256"] != file_hash(folder / "dense" / (method+".npz"))
                 or dense["source_hash"] != load(folder.parent/"input.json")["human_sha256"]):
@@ -219,9 +222,16 @@ def main(argv=None):
     args.version = versions(study.robot())
     if args.version["git_dirty"]:
         raise RuntimeError("use a clean checkout for recorded experiments")
+    if not args.version.get("git_commit"):
+        # An installed wheel has no git revision. An archive or resume still has to identify its actual code.
+        root = Path(__file__).resolve().parents[1]
+        files = {str(p.relative_to(root)): file_hash(p) for p in root.rglob("*.py")}
+        files["native_core"] = file_hash(Path(_core.__file__))
+        args.version["implementation_sha256"] = study.fingerprint(files)
     assets = verify_sources(args, rows)
     args.control_protocol = dict(version=args.version, fps=FPS, max_iter=30)
     args.input_protocol = dict(**args.control_protocol, **assets)
+    resumed = [r["id"] for r in rows if (args.out/r["id"]/"input.json").exists()]
     if args.dataset:
         write_once(args.manifest, rows)
     settings = dict(input=args.input_protocol, manifest_sha256=file_hash(args.manifest),
@@ -246,7 +256,8 @@ def main(argv=None):
     screened, pending = ([entry for entry in index if bool(entry["review"]) == flag] for flag in (False, True))
     for name, records in (("screened", screened), ("pending", pending)):
         write_once(args.out/(name+".json"), records)
-    timing = dict(wall_s=perf_counter()-start, workers=args.workers, rows=sorted(results, key=lambda x: x["clip"]))
+    timing = dict(wall_s=perf_counter()-start, workers=args.workers, cached_inputs=resumed,
+                  invocation="resumed" if resumed else "cold", rows=sorted(results, key=lambda x: x["clip"]))
     # An identical invocation validates existing products. Preserve the first successful run's timing.
     if not (args.out/"timing.json").exists():
         dump(args.out/"timing.json", timing)

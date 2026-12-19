@@ -130,6 +130,12 @@ def records(args):
         raise ValueError("unknown clip ID")
     if any(Path(r["id"]).name != r["id"] or r["id"] in ("", ".", "..") for r in selected):
         raise ValueError("invalid clip ID")
+    for r in selected:
+        if not {"dataset", "path", "sha256"}.issubset(r) or r["dataset"] not in {"boneseed", "lafan", "amass"}:
+            raise ValueError("expected dataset, recording path and SHA-256")
+        r.setdefault("scene", "flat")
+        r.setdefault("group", "unspecified")
+        r.setdefault("action", Path(r["path"]).stem)
     return selected
 
 

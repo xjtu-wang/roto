@@ -155,3 +155,14 @@ def test_wrong_cohort_and_short_dense_check_are_rejected_even_with_updated_hash(
     dense.with_suffix(".json").write_text(json.dumps(report))
     with pytest.raises(ValueError, match="dense samples"):
         package.verify(run)
+
+@pytest.mark.parametrize("key", ["limit", "velocity", "tendon"])
+def test_cannot_publish_unreported_limits(study, tmp_path, key):
+    run = shutil.copytree(study.parent, tmp_path/"copy")/"run"
+    path = run/"clip/team/dense/selected.json"
+    result = load(path)
+    assert not result["issues"]
+    result["metrics"][key+"_max"] = .8
+    path.write_text(json.dumps(result))
+    with pytest.raises(ValueError, match="measurement conflicts"):
+        package.verify(run)

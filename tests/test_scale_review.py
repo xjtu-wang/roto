@@ -33,3 +33,23 @@ def test_subphase_alarms_do_not_disappear_behind_another_chain():
     assert branch_counts(report) == dict(worldNative=1, worldSubphase=4, worldAdditional=3, world=4)
     report.update(events=[], branch_review=[])
     assert not any(branch_counts(report).values())
+
+def test_endpoint_is_soft_and_geometry_is_checked_independently():
+    from dataclasses import asdict
+
+    from roto.quality.evidence import Policy
+    from roto.scale.review import validate
+    cfg = Policy()
+    report = dict(events=[dict(kind="endpoint")], source_floor_known=True, branch_review=[],
+                  metrics=dict(ground_max_mm=1., self_max_mm=.04, limit_max=0., tendon_max=0., velocity_max=0.),
+                  issues={}, quality_pass=True, policy=cfg.fingerprint, settings=asdict(cfg))
+    report["branch_counts"] = branch_counts(report)
+    validate(report, cfg)
+    report["metrics"]["ground_max_mm"] = 1.01
+    with pytest.raises(ValueError, match="ground"):
+        validate(report, cfg)
+    report["events"].append(dict(kind="ground"))
+    with pytest.raises(ValueError, match="inconsistent"):
+        validate(report, cfg)
+    report.update(issues={"ground": 1}, quality_pass=False)
+    validate(report, cfg)

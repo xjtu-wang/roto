@@ -33,6 +33,10 @@ def test_one_recording_with_controls_and_dense_replay(tmp_path, monkeypatch):
         assert z["qpos"].shape == (20, 36) and z["qvel"].shape == (20, 35)
         np.testing.assert_allclose(z["time"], np.arange(20)/120.)
     assert run.main(cmd) == [entry]
+    assert load(out/"timing.json")["invocation"] == "cold"
+    (out/"timing.json").unlink()
+    assert run.main(cmd) == [entry]
+    assert load(out/"timing.json")["invocation"] == "resumed"
     with pytest.raises(FileExistsError):
         run.main(cmd+["--scales", "native"])
     # A stats-only resume may never pass through a damaged pose archive.
@@ -50,6 +54,7 @@ def test_manifest_checks_original_bytes_and_rejects_path_traversal(tmp_path):
     file.write_text(json.dumps([row]))
     opts = [str(file), "--out", str(tmp_path/"runs"), "--split", "test"]
     args, rows = run.arguments(opts)
+    assert rows[0] == dict(row, scene="flat", group="unspecified", action="a")
     assert run.verify_sources(args, rows) == dict(rig=None, models={})
     source.write_text("changed")
     with pytest.raises(ValueError, match="recording changed"):
