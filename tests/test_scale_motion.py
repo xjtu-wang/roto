@@ -10,7 +10,8 @@ from roto.scale.soft import SoftSolver
 from roto.scale.targets import construct
 
 
-@pytest.mark.parametrize("mode", ["motion", "body", "body-no-body", "axis", "prior", "guard", "height", "vertical"])
+@pytest.mark.parametrize("mode", ["motion", "body", "body-no-body", "axis", "prior", "guard", "height", "vertical",
+                                  "rate"])
 def test_motion_derivative(tmp_path, mode):
     bvh = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
     r = load_robot("unitree_g1")
@@ -22,6 +23,8 @@ def test_motion_derivative(tmp_path, mode):
     q = np.tile(r.bind_qpos, (len(m.time), 1))
     q[:, 2] = .8
     q[:, 22] = np.linspace(.25, .35, len(q))
+    if settings.rate:
+        q[:, 22] += .25*np.sin(np.arange(len(q)))
     seed = q.copy()
     seed[:, 22] += .5
     a = MotionSolver(r, target, settings, human=m, seed=seed)
@@ -90,3 +93,27 @@ def test_dynamic_smoothing_changes_hinges_only():
     assert np.max(sv.temporal[:, :6] - sv.lam[:6]) == 0.
     assert terms.smooth >= .5*np.sum(sv.temporal * c*c) - 1.e-7
     assert np.isclose(terms.smooth, sv.evaluate(q).smooth)
+
+
+def test_velocity_cost_and_activity_frame_invariance():
+    from scipy.spatial.transform import Rotation
+
+    from roto.scale.counterfactual import known
+    from roto.scale.motion import reference_rates, velocity_loss
+    v = np.linspace(-25., 25., 51)
+    s = np.linspace(3., 10., 51)
+    value, g, H = velocity_loss(v, s, .12)
+    assert value > 0. and H.min() >= 0. and g[25] == H[25] == 0.
+    d = np.cos(v*.25)
+    plus, minus = (velocity_loss(v+a*d, s, .12) for a in (1.e-6, -1.e-6))
+    np.testing.assert_allclose((plus[0]-minus[0])/2.e-6, g@d, atol=1.e-7)
+    np.testing.assert_allclose((plus[1]-minus[1])/2.e-6, H*d, atol=1.e-8)
+    r = load_robot("unitree_g1")
+    x = np.tile(r.bind_qpos, (len(v), 1))
+    x[:, 22] += .25*d
+    a = reference_rates(known(r, x).motion)
+    x[:, :2] = v[:, None] * [.02, .2]
+    x[:, 3:7] = Rotation.from_euler("z", .1*v[:, None]).as_quat(scalar_first=True)
+    b = reference_rates(known(r, x).motion)
+    np.testing.assert_allclose(a, b, atol=1e-9)
+    assert np.all(a[:, 15] > a[:, 22])

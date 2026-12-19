@@ -6,7 +6,8 @@ import numpy as np
 from .. import collision, kin, ocp
 from ..quality.evidence import Evidence, Policy, derivative, smooth, unit
 from ..quality.verify import CHAINS, angle
-from .guard import ENDS, confidence
+from .guard import ENDS, LIMBS, confidence
+from .local import source_chain
 from .soft import SoftSolver, Weights, radial
 from .targets import BODIES, LENGTHS
 
@@ -31,6 +32,7 @@ class MotionCost:
     skin: float = 1.
     adaptive: float = 0.
     height: float = 0.           # additional world-Z precision on the same anatomical base
+    rate: float = 0.             # smooth hinge-rate cost relative to instantaneous source activity
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -67,11 +69,37 @@ def temporal_weights(motion, lam, gain):
     return result
 
 
+def reference_rates(motion):
+    """Activity in the source chest or pelvis frame. A rapid return trip still contributes to angular travel."""
+    fps = motion.source.fps
+    rates = np.zeros((len(motion.time)-1, 29))
+    for part in LIMBS:
+        travel = np.diff(source_chain(motion, part).arc(), axis=0) * fps
+        active = np.maximum(travel[:, :3].max(1) / .20, travel[:, 3:].max(1))
+        rates[:, CHAINS[part][0]] = 4. + 2. * smooth(active, fps, .04)[:, None]
+    rot = motion.frames[:, 0].transpose(0, 2, 1) @ motion.frames[:, 9]
+    waist = angle(rot[:-1], rot[1:]) * fps
+    rates[:, 12:15] = 3. + 2. * smooth(waist, fps, .04)[:, None]
+    return rates
+
+
+def velocity_loss(velocity, radius, weight):
+    """Fourth order at low rates, tending to a quadratic at high unexplained rates. Derivatives in rad/s."""
+    x, s = velocity**2, radius**2
+    value = .5 * weight * np.sum(x - s * np.log1p(x/s))
+    gradient = weight * velocity * x / (x+s)
+    curvature = weight * (x/(x+s) + 2.*s*x/(x+s)**2)
+    return value, gradient, curvature
+
+
 class MotionSolver(SoftSolver):
     """Joint accuracy, motion fidelity, source contacts and time derivatives in one trajectory SQP."""
     def __init__(self, robot, mapping, cost, *, human, seed=None, max_iter=20):
         super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
         self.temporal = temporal_weights(human, self.lam, cost.adaptive) if cost.adaptive else None
+        if cost.rate and self.T > 1:
+            self.rates = reference_rates(human)
+            self.vel_jac = self.fps * np.eye(self.nv)[6:]
         if cost.skin != 1.:
             # Scale point and normal energies together, leaving measured contact heights and point IDs intact.
             self.w_slot *= cost.skin
@@ -185,6 +213,15 @@ class MotionSolver(SoftSolver):
         stages, c, terms = super()._pass(q, with_jac, delta, coll_cutoff)
         if self.temporal is not None:
             terms.smooth += .5 * np.sum((self.temporal-self.lam) * c**2)
+        if self.motion_cost.rate and self.T > 1:
+            value, gradient, curvature = velocity_loss(np.diff(q[:, 7:], axis=0)*self.fps,
+                                                        self.rates, self.motion_cost.rate)
+            terms.smooth += value
+            if with_jac:
+                for k in range(self.T - 1):
+                    h = curvature[k]
+                    e = np.divide(-gradient[k], h, out=np.zeros_like(h), where=h > 0.)
+                    add_interval(stages[k], self.vel_jac, self.vel_jac, e, h)
         if self.motion_cost.horizon_s > 0.:
             diff = self.travel - np.diff(self.trajectory, axis=0)
             terms.smooth += .5 * np.sum(self.travel_w * diff**2)
@@ -229,6 +266,9 @@ COSTS["match"] = replace(COSTS["tune"], base=10500., pelvis=95., chest=115., wri
 COSTS["height"] = replace(COSTS["body"], height=19200.)
 COSTS["vertical"] = replace(COSTS["axis"], height=19200.)
 COSTS["level"] = replace(COSTS["match"], height=15100.)
+COSTS["rate"] = replace(COSTS["axis"], rate=.12)
+COSTS["pace"] = replace(COSTS["match"], rate=.12)
+COSTS["damped"] = replace(COSTS["match"], rate=.36)
 
 
 def ablations(cost):
@@ -260,6 +300,8 @@ def ablations(cost):
         variants.update(adaptive=replace(cost, adaptive=0.))
     if cost.height:
         variants.update(height=replace(cost, height=0.))
+    if cost.rate:
+        variants.update(rate=replace(cost, rate=0.))
     return variants
 
 
