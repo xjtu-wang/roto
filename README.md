@@ -115,6 +115,19 @@ uv run roto run_parc --release RELEASE --out OUT --workers N
 solve each clip in its own process.
 [docs/cli.md](docs/cli.md) gives every option.
 
+### Retarget a G1 motion with R3
+
+Run the 120 Hz R3 motion pipeline from a clean checkout. This uses B40 with alternate
+initial configurations, targeted retries and whole-trajectory rollback by default.
+
+```sh
+uv sync --locked --group quality
+.venv/bin/python studies/g1-r3/retarget.py CLIP.bvh --dataset lafan --out out/one-r3
+```
+
+Check `out/one-r3/robot/index.csv` for remaining review items. See the
+[R3 guide](studies/g1-r3/README.md) for AMASS, BONES-SEED, Q40 and reproducible paired tests.
+
 ### Check one G1 clip
 
 Run from this checkout with the optional quality dependencies. Use a fresh output directory.

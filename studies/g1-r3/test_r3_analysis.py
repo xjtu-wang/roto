@@ -8,7 +8,9 @@ import pytest
 import r3_analysis as analysis
 import r3_certify as cert
 import r3_statistics as stats
+import r3_viewdata as view
 import retarget
+from reader import build, verify
 from test_r3_entry import fixture, setup
 
 from roto.quality.files import dump, load
@@ -96,7 +98,7 @@ def test_visibility_is_not_a_repair():
 def test_analysis_real_export_and_independent_certification(tmp_path, monkeypatch):
     setup(monkeypatch)
     retarget.main([*fixture(tmp_path, jump=True), "--profile", "both", "--benchmark"])
-    out, dest, verified = tmp_path/"result", tmp_path/"stats", tmp_path/"verified"
+    out, dest, verified = tmp_path/"result", tmp_path/"evidence", tmp_path/"packs"
     analysis.summarize(out, dest, workers=1, preregistered=False, draws=10)
     cert.certify(out, verified, workers=1, preregistered=False)
     record = load(verified/"verified.json")
@@ -112,6 +114,17 @@ def test_analysis_real_export_and_independent_certification(tmp_path, monkeypatc
         assert all(not int(float(r["iterations"])) > 1000 for r in csv.DictReader(f))
     with pytest.raises(FileNotFoundError):
         analysis.verify_header(out)
+    view.export(out, tmp_path/"traces", preregistered=False)
+    dump(dest/"choice.json", dict(selected="B40", n=1))
+    build.build(tmp_path, videos=False)
+    assert (tmp_path/"study.js").read_text().startswith("window.REPORT=")
+    assert verify.verify(tmp_path)["products"] == 6
+    data = tmp_path/"traces/clip.js"
+    data.write_text(data.read_text()+" ")
+    with pytest.raises(ValueError, match="trace mismatch"):
+        verify.verify(tmp_path)
+    with pytest.raises(ValueError, match="bad trace"):
+        build.build(tmp_path, videos=False)
     path = out/"results/clip/B40-decision.json"
     report = load(path)
     report["selected"]["full"] = "more"

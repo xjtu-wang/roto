@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R3 重映射 · G1 动作对照</title>
+<link rel="stylesheet" href="reader.css">
+<script src="study.js" defer></script><script src="reader.js" defer></script><script src="motion.js" defer></script>
+</head>
+<body>
+<header><div class="width mast">
+<a class="brand" href="#top"><svg viewBox="0 0 45 36" width="39" height="31" aria-hidden="true">
+<path d="M4 28 17 11 39 9" fill="none" stroke="var(--sea)" stroke-width="3.2"/><path d="m4 28 24-3L39 9" fill="none" stroke="var(--rust)" stroke-width="2.6"/><g fill="var(--paper)" stroke-width="2.7"><g stroke="var(--ink)"><circle cx="4" cy="28" r="3"/><circle cx="39" cy="9" r="3"/></g><circle cx="17" cy="11" r="4" stroke="var(--sea)"/><circle cx="28" cy="25" r="4" stroke="var(--rust)"/></g></svg>
+ROTO <i>/</i> G1</a>
+<nav><a href="#compare">统计</a><a href="#viewer">逐帧</a><a href="#video">慢放</a><a href="#list">录制</a><a href="#files">交付</a></nav>
+</div></header>
+<main id="top" class="width">
+<noscript>离线对照需要浏览器启用 JavaScript。也可阅读<a href="R3-G1.pdf">实验报告</a>。</noscript>
+<article class="intro">
+  <div class="kicker">动作重映射研究　/　G1 · 29 个关节　/　120 Hz</div>
+  <h1>从人体到 G1，保留了哪些动作？</h1>
+  <p id="verdict" class="standfirst"></p>
+  <div class="byline"><a href="R3-G1.pdf">完整报告 PDF ↗</a><a href="#viewer">查看逐帧轨迹 ↓</a><a href="实验报告.md">研究记录</a><a href="evidence/PROTOCOL.md">预先锁定的规则</a><a href="使用说明.md">运行入口</a></div>
+</article>
+<section id="compare">
+ <div class="sectionhead"><h2>配对结果</h2><div class="inputs">
+ <label>对照<select id="pair"></select></label><label>样本<select id="subset"></select></label></div></div>
+ <p class="explain" id="population"></p>
+ <figure><div class="methodline"><span id="titleL"></span><span id="titleR"></span></div>
+ <div class="blocks" id="blocks" aria-label="每条录制的过筛变动"></div><div id="counts" class="counts"></div></figure>
+ <div class="scroll"><table id="effects"><thead><tr>
+ <th scope="col">量测</th><th>段数</th><th id="baseName">对照</th><th id="candName">候选</th><th>配对变化</th><th>95% 区间</th><th>改善 / 回退</th></tr></thead><tbody></tbody></table></div>
+ <div class="statsfoot"><p class="subnote" id="explainStats"></p>
+ <button id="expanded" aria-controls="effects" aria-expanded="false">展开全部指标 ↓</button></div>
+ <details><summary>怎样解读过筛、误差和动作质量</summary><div class="columns">
+ <p>每条录制均在同一时钟上比较。腕踝误差取关节原点到该方法自身缩放目标的距离。P95 分别合并左右腕、左右踝。1 厘米仅用于分层，超出不会自动淘汰。更换映射会移动目标，因此手臂方向、接触与相位等项目继续对同一人体评分。</p>
+ <p>基础检查包含几何、关节、抖动、支撑、关系和动作峰值。常规筛查还查局部和长窗疑点、持续反向的肘膝。最终筛查增加手部额外转动、关节超预算往返、上臂净扭转偏差三项。缺失或待复核的录制单独列出。结果限于运动学检查。</p>
+ <p>各列为逐段中位数或通过数。配对变化先在每段计算右侧减左侧，再取中位数，通过率取比例差。95% 区间用整段有放回抽样 10,000 次。只保留两边都有证据的录制。各子集会重叠。</p></div></details>
+</section>
+<section id="viewer">
+ <div class="sectionhead"><h2>逐帧对照</h2><div class="inputs navigator">
+ <button id="prev" aria-label="上一段">←</button><select id="choose" aria-label="选择动作"></select><button id="next" aria-label="下一段">→</button></div></div>
+ <p class="explain" id="action"></p>
+ <div class="pose-top"><div><strong>人体参考</strong><span>原动作</span></div>
+ <label><select id="left" aria-label="中间栏方法"></select><span id="statusLeft"></span></label>
+ <label><select id="right" aria-label="右栏方法"></select><span id="statusRight"></span></label></div>
+ <div id="stage"><canvas id="poses" aria-label="三栏骨架，左右拖动切换视角"></canvas>
+ <output id="waiting" role="status">正在读取本地轨迹…</output></div>
+ <div class="camera"><div><span class="dot sea"></span>左侧 <span class="dot rust"></span>右侧　<span class="ring"></span>该方法目标</div>
+ <div class="inputs">
+ <label><input type="checkbox" id="anchor" checked> 目标</label><label><input type="checkbox" id="trail"> 腕轨迹</label>
+ <select id="cam" aria-label="视角"><option value="0">正面</option><option value="90">侧面</option>
+ <option value="180">背面</option><option value="top">俯视</option><option value="free" disabled>自定角度</option></select></div></div>
+ <div class="controls">
+ <button id="play" class="primary">播放</button>
+ <button id="minus" title="后退一帧" aria-label="后退一帧">−1</button>
+ <button id="plus" title="前进一帧" aria-label="前进一帧">+1</button>
+ <input id="scrub" type="range" min="0" max="1" step="1" value="0" aria-label="播放位置">
+ <output id="clock"></output><select id="rate" aria-label="速度"><option value="1">1×</option><option value=".5">½×</option><option value=".25">¼×</option><option value=".125">⅛×</option></select>
+ </div>
+ <div class="curve-head"><select id="metric" aria-label="曲线">
+ <option value="0">左腕误差 · mm</option><option value="1" selected>右腕误差 · mm</option><option value="2">左踝误差 · mm</option><option value="3">右踝误差 · mm</option>
+ <option value="4">左肘方位误差 · °</option><option value="5">右肘方位误差 · °</option>
+ <option value="6">左肘横向偏差 · mm</option><option value="7">右肘横向偏差 · mm</option>
+ </select><span id="liveL"></span><span id="liveR"></span></div>
+ <canvas id="chart" aria-label="逐帧误差，单击选择时间点"></canvas>
+ <p class="subnote">三栏分别跟随骨盆水平位置，保留世界高度，同一比例。拖动人物切换角度，点击曲线定位。肘向虚线表示仅宽松可判，空白处缺少可靠证据。目标圆圈是各自映射下的腕踝。显示坐标按毫米取整，统计使用原始精度。</p>
+ <div class="scroll"><table id="single"><thead></thead><tbody></tbody></table></div>
+ <div class="alerts" id="signals"></div>
+ <details id="retry"><summary>初值、重试评分与回退记录</summary><div id="decisions"></div></details>
+</section>
+<section id="video"><div class="sectionhead"><h2>同步回放</h2><div class="inputs">
+ <select id="angle" aria-label="摄像机"><option value="front">正面</option><option value="side">侧面</option></select>
+ <select id="speed" aria-label="播放速度"><option value="normal">正常速度</option><option value="quarter">四分之一速</option></select>
+ </div></div>
+ <div class="theater"><div id="scenes"></div><figure><video preload="metadata" controls playsinline id="film"></video>
+ <figcaption><strong id="filmName"></strong> <span id="filmMeta"></span> <button class="link" id="jump">定位骨架</button></figcaption>
+ <p id="filmNote"></p></figure></div>
+</section>
+<section id="list">
+ <div class="sectionhead"><h2>全部录制</h2><div class="inputs">
+ <input type="search" id="search" placeholder="搜索动作或编号" aria-label="搜索动作或编号">
+ <select id="filter" aria-label="筛选"><option value="all">全部</option><option value="pending">默认版待审</option>
+ <option value="changed">任一版换解</option><option value="tried">任一版触发</option><option value="regress">默认版新增待审</option>
+ <option value="rescued">默认版新增过筛</option></select></div></div>
+ <p id="matchCount" class="explain"></p>
+ <div class="scroll record-scroll"><table id="record"><thead><tr><th>录制及分组</th><th>动作</th><th>T</th><th>R3 + B40</th><th>R3 + Q40</th><th>默认版待审原因</th></tr></thead><tbody></tbody></table></div>
+</section>
+<section id="files"><h2>轨迹与复核资料</h2>
+<p class="explain">每个包只含 G1 轨迹，过筛和待审分开。表中左右两端为自身目标腕、踝 P95，单位毫米。原始录制和模型留在服务器。完整复验见实验报告。</p>
+<div class="scroll"><table id="archives"><thead><tr><th>算法</th><th>设置</th><th>过筛包</th><th>待审包</th><th>逐条索引</th></tr></thead><tbody></tbody></table></div>
+<div class="byline" id="references"></div></section>
+</main>
+<footer><div class="width mast"><div>ROTO　/　G1　·　运动学研究</div><a href="#top">回到开头 ↑</a></div></footer>
+</body></html>
