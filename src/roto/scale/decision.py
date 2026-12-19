@@ -11,6 +11,7 @@ from ..quality.evidence import Policy
 from ..quality.files import dump, load
 from ..quality.source import file_hash
 from ..retarget.clip import versions
+from .axial import migration, signed_migration
 from .local import REVIEW
 from .study import execute, parser, records, robot
 from .tables import read_record
@@ -25,7 +26,7 @@ SCALES = {
     "float95": (12., .65), "planted95": (20., .5), "slide95": (40., .35),
     "touch95": (40., .7), "touchMax": (70., .3), "peakErrMean": (.12, .8),
     "phase95": (40., .4), "speedPhase95": (25., .4), "quiet": (.12, .5), "jerk": (650., .45),
-    "worstLocal": (1.5, 1.), "jointA": (400., .3),
+    "worstLocal": (1.5, 1.), "jointA": (400., .3), "twistPeak": (1.5, .35), "twistSigned": (1.5, .35),
     "curve95": (25., .4), "top95": (30., .2), "flank95": (30., .2),
     "near1": (.25, .30), "nearLongest1": (1., .25),
 }
@@ -101,6 +102,12 @@ def reasons(old, new):
     if any(old[k] != new[k] for k in ("clip", "policy", "duration", "frames", "scale", "source")):
         raise ValueError("decision spans different recording, reference, policy or clock")
     out = displaced(old["evidence"], new["evidence"], (old["frames"]-1)/old["duration"])
+    if ("twist" in old) != ("twist" in new):
+        raise ValueError("mixed arm rotation evidence")
+    if "twist" in old and migration(old["twist"], new["twist"], (old["frames"]-1)/old["duration"]):
+        out.append("new_arm_twist")
+    if "net" in old and signed_migration(old["net"], new["net"], (old["frames"]-1)/old["duration"]):
+        out.append("new_signed_twist")
     cfg = Policy()
     for k, tol in zip(HARD, (cfg.ground_mm, cfg.collision_mm, cfg.speed_tol, cfg.limit_rad, cfg.limit_rad)):
         x = new[k]
@@ -165,15 +172,24 @@ def choose(original, candidates):
     return best, log
 
 
+def enrich(row, review, audit, path):
+    """Same verified evidence for selection and for the later archive replay."""
+    if "twist" in audit:
+        with np.load(path.with_suffix(".npz"), allow_pickle=False) as z:
+            row["twist"] = z["twist_path"]
+            row["net"] = z["twist_signed"]
+    row.update(evidence=evidence(review, audit), source=review["source_hash"], crossings=audit["crossings"],
+               audit_hash=file_hash(path))
+    return row
+
+
 def decide(record, scale, args):
     folder = args.out / record["id"] / scale
     begin = perf_counter()
     def summary(name):
         row, _, audit = read_record(args.out, record, scale, name, args.review, args.label)
         review = load(folder / args.review / (name+".json"))
-        row.update(evidence=evidence(review, audit), source=review["source_hash"], crossings=audit["crossings"],
-                   audit_hash=file_hash(folder / args.label / (name+".json")))
-        return row
+        return enrich(row, review, audit, folder / args.label / (name+".json"))
     base = summary(args.initial)
     inspected = [base]
     if needs_retry(base):

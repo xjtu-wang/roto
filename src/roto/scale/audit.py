@@ -12,6 +12,7 @@ from ..quality.replay import read_export, sole_samples
 from ..quality.source import file_hash
 from ..quality.verify import angle
 from ..retarget.clip import versions, write_npz
+from .axial import measure as axial
 from .guard import ENDS
 from .headroom import measure as headroom
 from .knee import measure as knee
@@ -287,13 +288,14 @@ def run(record, args):
             with np.load(root / (tag + ".npz"), allow_pickle=False) as z:
                 stages["initial"] = stage_evidence(r, m, z["qpos"], goals)
         bends, angles = swivel(m, p)
-        write_npz(sub / file, **arrays, **angles)
+        turning, turns = axial(model, m, q, p, R)
+        write_npz(sub / file, **arrays, **angles, **turns)
         limits = headroom(model, q, m.source.fps)
         overlaps = crossings(ev, p)
         dump(dest, dict(record=record, version=args.version, source=signature, review_hash=file_hash(column / name),
                         touch=touch, stages=stages, quantization_rad=drift, trace_hash=file_hash(sub / file),
                         phases=phases, crossings=overlaps, headroom=limits, swivel=bends, knee=knee(r, q, m.source.fps),
-                        common_s=common_s,
+                        common_s=common_s, twist=turning,
                         audit_s=perf_counter()-start))
         count += 1
     return dict(clip=record["id"], measured=count, requested=len(args.pairs))

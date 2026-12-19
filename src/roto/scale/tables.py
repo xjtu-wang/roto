@@ -141,6 +141,8 @@ def read_record(root, record, scale, method, review="review", label="audit"):
     arrays["curve"] = np.asarray([e["curve_rmse"] for e in spatial])
     metrics = summarize(arrays)
     row = report_row(record, meta, report, audit)
+    row["twistPeak"] = audit.get("twist", {}).get("worst")
+    row["twistSigned"] = audit.get("twist", {}).get("signed")
     for key in CROSS:
         cs = audit.get("crossings")
         row["cross_"+key] = sum(c[key] for c in cs) if cs is not None and all(key in c for c in cs) else None
@@ -198,8 +200,13 @@ def combine(items):
         result[name+"Clips"] = sum(n > 0 for n in values(name)) if present else None
         result[name+"Seconds"] = total(name+"Seconds") if present else None
     for k in ("ground", "groundFrame", "self", "selfFrame", "limit", "velocity", "tendon", "jointA", "jointV",
-              "worstLocal", "quantization"):
+              "worstLocal", "quantization", "twistPeak", "twistSigned"):
         result[k] = max(values(k), default=None)
+    if len(values("twistPeak")) == len(rows):
+        result["twistClips"] = sum(n > 1.5 for n in values("twistPeak"))
+        result["twistMean"] = np.mean(values("twistPeak"))
+        result["signedClips"] = sum(n > 1.5 for n in values("twistSigned"))
+        result["signedMean"] = np.mean(values("twistSigned"))
     for k in ("suspects", "world", "local", "excess", "detour", "ground", "self"):
         result[k+"Clips"] = sum(v > 0. for v in values(k))
     # Never count a missing long-window diagnostic as a clean recording.
@@ -307,13 +314,14 @@ def tabulate(args):
     methods = pairs(args.methods, args.scales)
     sets = subsets(batch)
     rows, tables, stages, windows, contacts, events = {}, {}, [], [], [], []
-    phases, crossings, headroom, bends, knees, planes = [], [], [], [], [], defaultdict(dict)
+    phases, crossings, headroom, bends, knees, turns, planes = [], [], [], [], [], [], defaultdict(dict)
     for scale, method in methods:
         key = f"{scale}/{method}"
         items = []
         for rec in batch:
             row, arrays, evidence = read_record(args.out, rec, scale, method, args.review, args.label)
             items.append((row, arrays))
+            turns.extend(dict(clip=row["clip"], method=key, **w) for w in evidence.get("twist", {}).get("peaks", []))
             if "swivel" in arrays:
                 planes[key][row["clip"]] = (arrays["swivel"], arrays["observable"])
                 for tag, report in (("all", evidence["swivel"]), ("strict", evidence["swivel"]["strict"])):
@@ -376,6 +384,7 @@ def tabulate(args):
     csv_file(dest / "excursions.csv", events)
     csv_file(dest / "swivel.csv", bends)
     csv_file(dest / "knees.csv", knees)
+    csv_file(dest / "twist.csv", turns)
     return result
 
 

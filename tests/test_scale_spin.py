@@ -48,3 +48,56 @@ def test_exact_twist_jac_including_chest_and_moving_bone():
     q[:, 3:7] = Rotation.random(len(q), rng=rng).as_quat(scalar_first=True)
     q[:, 19:22] += rng.normal(size=(len(q), 3))*.16
     np.testing.assert_allclose(measure(q)[0], err, atol=1.e-10)
+
+def test_matched_shoulder_yaw_and_independent_fk_report():
+    from roto.scale import axial
+    from roto.scale.local import body_poses
+    from roto.scale.spin import human_twist
+
+    r = load_robot("unitree_g1")
+    model = kin.load_model(r.model_path)
+    data = mujoco.MjData(model)
+    q = np.tile(r.bind_qpos, (181, 1))
+    q[:, 2] = .81
+    t = np.clip((np.arange(len(q))/120.-.4)/.55, 0., 1.)
+    q[:, 24] = -.75+1.5*t**3*(10.+t*(-15.+6.*t))
+    m = known(r, q, 120.).motion
+    frames = []
+    for pose in q:
+        kin.forward(model, data, pose)
+        frames.append(data.xmat[model.body("left_shoulder_yaw_link").id].reshape(3, 3).copy())
+    # known() supplies the roll landmark for other tests. The human here must carry humeral yaw.
+    m.frames[:, 16] = np.stack(frames)
+    angles, _ = human_twist(m)
+    assert 1.48 < np.abs(angles[:, 0]).sum() < 1.51
+    report, values = axial.measure(model, m, q, *body_poses(r, q))
+    assert report["worst"] < 1.e-10
+    np.testing.assert_allclose(values["twist_robot"], angles, atol=1.e-10)
+
+
+def test_moved_twist_elsewhere_is_a_rejection():
+    from roto.scale.axial import migration
+
+    before = np.zeros((240, 2))
+    after = before.copy()
+    before[145:, 0] = 1.86
+    after[35:, 0] = 1.78
+    assert migration(before, after, 120.)
+    assert migration(before, before[:, ::-1], 120.)
+    assert not migration(before, .55*after, 120.)
+    assert not migration(before, np.roll(before, 5, axis=0), 120.)
+
+def test_signed_excess_checks_all_subintervals_including_reversals():
+    from roto.scale.axial import envelope, signed_migration
+
+    rng = np.random.default_rng(125)
+    x = np.cumsum(rng.normal(size=(381, 2)), axis=0)
+    for fps in (30, 60, 120):
+        brute = [np.abs(x[max(0, t-2*fps):t+1]-x[t]).max(axis=0) for t in range(len(x))]
+        np.testing.assert_allclose(envelope(x, fps), brute)
+    a = np.zeros((400, 2))
+    # The total lengths match. Equal rotations in opposite directions have different net angles.
+    b = a.copy()
+    b[110:135, 0] = 1.8
+    assert signed_migration(a, b, 120.)
+    assert not signed_migration(b, np.roll(b, 5, axis=0), 120.)
