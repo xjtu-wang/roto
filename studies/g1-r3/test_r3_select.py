@@ -83,3 +83,22 @@ def test_no_op_and_no_change_if_not_triggered():
     b.row["goal_hash"] = "bad"
     with pytest.raises(ValueError):
         sel.decide(a, [b], H)
+
+
+def test_whole_arm_credit_and_control_trial_isolation():
+    from r3_gate import axis_checks, panels
+    records = [dict(side=s, start=1, stop=j, cancellation=val)
+               for s, j, val in (("right", 20, 1.), ("left", 350, .1), ("right", 350, 2.))]
+    progress = [dict(r, cancellation=r["cancellation"]*.6) for r in records]
+    assert axis_checks(records, progress) == []
+    assert axis_checks(records, [progress[0], *records[1:]]) == ["weak_axis_full"]
+    assert axis_checks(records, [records[0], *progress[1:]]) == ["weak_axis_local"]
+    base = trial(handExtra=1.6)
+    alternate = trial("axis", handExtra=.5)
+    more = trial("continued", handExtra=.1)
+    panel = panels(base, {"axis": alternate, "more": more}, H, compare=True,
+                   axis=dict(pre=records, post=progress))
+    assert panel["selected"] == dict(full="axis", axis="axis", more="more", seed="base", noaxis="base", cue="base")
+    rejected = panels(base, {"axis": alternate}, H, axis=dict(pre=records, post=records))
+    assert rejected["selected"]["full"] == "base"
+    assert "weak_axis_local" in rejected["scores"]["axis"]["reasons"]

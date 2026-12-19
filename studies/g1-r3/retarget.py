@@ -13,7 +13,7 @@ from time import perf_counter
 
 from inspect_run import save
 from r3_batch import ingest, prepare, primary
-from r3_gate import CUE, SEEDS, as_result, evaluate
+from r3_gate import AXIS, CUE, SEEDS, as_result, evaluate
 from r3_metrics import checked, flat
 from r3_release import finish, publish, receipt, validate
 from r3_select import EXTRA
@@ -30,7 +30,7 @@ DEFAULT = "b40"
 RESERVED = {"results", "complete", "robot", "settings.json", "summary.json", "recordings.csv", "timing.json",
             "complete.json", "source.json", "rehearsal.json"}
 MODULES = ("retarget", "inspect_run", "r3_batch", "r3_solver", "r3_metrics", "r3_select", "r3_gate", "r3_repair",
-           "r3_signals", "r3_release")
+           "r3_signals", "r3_release", "shoulder_trial")
 
 
 def arguments(argv=None):
@@ -55,7 +55,7 @@ Review the remaining alerts in robot/index.json. The 10 mm summaries never gate 
     parser.add_argument("--benchmark", action="store_true",
                         help="include controls, matched team-scale refinements and budgeted continuation")
     parser.add_argument("--continuation", action="store_true",
-                        help="also continue each triggered primary under the alternate-start time allowance")
+                        help="also continue each triggered primary under the full retry time allowance")
     parser.add_argument("--prepare-only", action="store_true", help="record settings and input hashes, without solving")
     parser.add_argument("--expected", help="require this SHA-256 of settings.json before solving")
     opts, other = parser.parse_known_args(argv)
@@ -95,7 +95,7 @@ def settings(args, records):
                       manifest=os.path.relpath(args.manifest.resolve(), args.out.resolve()),
                       reference=asdict(reference.Settings()), iterations=ITERATIONS, wrist_rate=WEIGHT,
                       wrist_sigma_s=SIGMA, profiles={p: asdict(COSTS[PROFILES[p][1]]) for p in args.profiles},
-                      seeds=SEEDS, correction=asdict(CUE), regular=asdict(pipeline.REGULAR),
+                      seeds=SEEDS, correction=asdict(CUE), axis=AXIS, regular=asdict(pipeline.REGULAR),
                       dense=asdict(pipeline.DENSE), score={**decision.SCALES, **EXTRA},
                       controls=args.controls, benchmark=args.benchmark, continuation=args.continuation))
 

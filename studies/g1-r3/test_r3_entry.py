@@ -66,13 +66,13 @@ def test_real_entry_benchmark_and_failed_trials(tmp_path, monkeypatch):
     retarget.main(cmd)
     root = out/"results/clip"
     summary = load(out/"summary.json")
-    assert set(summary) == {f"{k}{s}" for k in ("B40", "Q40") for s in ("", "_seed", "_cue", "_more", "_full")} | {
-        "T", "H", "TB40", "TQ40"}
+    from protocol import CODES
+    assert tuple(summary) == CODES
     for profile in ("B40", "Q40"):
         choice = load(root/(profile+"-decision.json"))
         assert choice["triggered"] and {"firm", "arms", "more"} <= set(choice["trials"])
         assert "more" not in choice["included"]["full"] and choice["selected"]["full"] != "more"
-        assert choice["work_s"]["seed"] == choice["trials"]["more"]["budget_s"]
+        assert sum(choice["work_s"][k] for k in choice["included"]["full"]) == choice["trials"]["more"]["budget_s"]
         assert len({choice["trials"][k]["initial"] for k in ("firm", "arms")}) == 2
         r = load(root/(profile+"_full.json"))["row"]
         base = load(root/(profile+".json"))["row"]

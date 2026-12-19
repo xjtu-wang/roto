@@ -3,29 +3,52 @@ from dataclasses import asdict
 from time import perf_counter
 
 import numpy as np
+import shoulder_trial
 from inspect_run import save
 from r3_metrics import Reading, checked
 from r3_repair import Assist, trial
 from r3_select import decide
-from r3_solver import replay, retries, trigger
+from r3_solver import replay, retries, solve, trigger
 
 from roto.quality.files import dump
 from roto.quality.source import file_hash
 
 SEEDS = ("firm", "arms")
 CUE = Assist(gain=2.)
+AXIS = .35
 
 
-def panels(primary, candidates, allowance, *, compare=False):
+def axis_checks(pre, post):
+    """Require a measurable local and full-side reduction in projected cancellation, not only a missed flag."""
+    pairs = list(zip(pre, post, strict=True))
+    for a, b in pairs:
+        if any(a[k] != b[k] for k in ("side", "start", "stop")):
+            raise ValueError("shoulder evidence windows changed")
+    if len(pairs) < 3:
+        raise ValueError("no local shoulder observation")
+    affected = {a["side"] for a, _ in pairs[:-2]}
+    for side in affected:
+        local = [(a["cancellation"], b["cancellation"]) for a, b in pairs[:-2] if a["side"] == side]
+        if max(a-b for a, b in local) < .25 or any(b > a+.1 for a, b in local):
+            return ["weak_axis_local"]
+        (before, after), = [(a, b) for a, b in pairs[-2:] if a["side"] == side]
+        if after["cancellation"] > .9*before["cancellation"]:
+            return ["weak_axis_full"]
+    return []
+
+
+def panels(primary, candidates, allowance, *, compare=False, axis=None):
     """Compute every protection once. A continuation never participates in the deployed decision."""
     start = perf_counter()
     keys = list(candidates)
-    if "base" in keys or not set(keys) <= {*SEEDS, "cue", "more"}:
+    if "base" in keys or not set(keys) <= {*SEEDS, "cue", "more", "axis"}:
         raise ValueError("invalid candidate name")
     all_items = {"base": primary, **candidates}
     _, result = decide(primary, list(candidates.values()), allowance)
     scores = dict(zip(all_items, result.pop("scores"), strict=True))
-    groups = dict(seed=SEEDS, cue=("cue",), full=(*SEEDS, "cue"))
+    if "axis" in candidates:
+        scores["axis"]["reasons"].extend(axis_checks(axis["pre"], axis["post"]))
+    groups = dict(seed=SEEDS, cue=("cue",), axis=("axis",), noaxis=(*SEEDS, "cue"), full=(*SEEDS, "cue", "axis"))
     if compare:
         groups["more"] = ("more",)
     selected = {}
@@ -71,15 +94,13 @@ def evaluate(ctx, args, profile, base, directory):
     """Run alternate starts on R3 first. A source-guided trial is independent of both alternate solutions."""
     record = ctx.spec["input_record"]
     trials, work, inspection, metadata = {}, {}, {}, {}
-    cue = None
+    cue = axis = None
     if trigger(base.row):
-        pairs, receipts, extra = retries(ctx, args, profile, SEEDS, continuation=args.continuation)
+        pairs, receipts, extra = retries(ctx, args, profile, SEEDS)
         for scale, name in pairs:
             key = name.split("-", 1)[1]
             trials[key] = checked(ctx, scale, name)
         work["seed"] = extra
-        if "more" in receipts:
-            work["more"] = receipts["more"]["solve_s"]
         cue = trial(ctx, args, profile, base, CUE, "cue")
         if cue is not None:
             name, meta = cue
@@ -87,6 +108,19 @@ def evaluate(ctx, args, profile, base, directory):
             receipts["cue"] = meta
             replay(record, args, [("r3", name)])
             trials["cue"] = checked(ctx, "r3", name)
+        events = shoulder_trial.windows(base)
+        if events:
+            name, axis = shoulder_trial.refine(ctx, args, profile, base, events, "axis", AXIS)
+            work["axis"] = axis["solve_s"]
+            receipts["axis"] = axis
+            replay(record, args, [("r3", name)])
+            trials["axis"] = checked(ctx, "r3", name)
+        if args.continuation:
+            name, meta = solve(ctx, args, profile, "more", budget=sum(work.values()))
+            work["more"] = meta["solve_s"]
+            receipts["more"] = meta
+            replay(record, args, [("r3", name)])
+            trials["more"] = checked(ctx, "r3", name)
         for key, receipt in receipts.items():
             if receipt.get("skipped"):
                 metadata[key] = receipt
@@ -100,16 +134,17 @@ def evaluate(ctx, args, profile, base, directory):
                                  solve_s=receipt["solve_s"], budget_s=receipt.get("budget_s"))
         inspection["seed"] = sum(trials[k].row["measuredSeconds"]-trials[k].row["seconds"]
                                   for k in SEEDS if k in trials)
-        for k in ("cue", "more"):
+        for k in ("cue", "axis", "more"):
             if k in trials:
                 inspection[k] = trials[k].row["measuredSeconds"]-trials[k].row["seconds"]
-    report = panels(base, trials, ctx.allowance, compare=args.continuation)
+    report = panels(base, trials, ctx.allowance, compare=args.continuation, axis=axis)
     if not all(np.isfinite(x) and x >= 0. for x in (*work.values(), *inspection.values())):
         raise ValueError("invalid timing")
     included = {k: [k] if k in work else [] for k in report["selected"] if k != "full"}
-    included["full"] = included["seed"] + included["cue"]
+    included["noaxis"] = included["seed"] + included["cue"]
+    included["full"] = included["noaxis"] + included["axis"]
     report.update(profile=profile, trials=metadata, work_s=work, review_s=inspection, included=included,
-                  cue=asdict(CUE), active=None if cue is None else cue[1]["active"])
+                  cue=asdict(CUE), axis=AXIS, active=None if cue is None else cue[1]["active"])
     keys = dict(base=profile)
     for key, item in trials.items():
         keys[key] = profile+"_try_"+key
