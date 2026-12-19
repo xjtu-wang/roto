@@ -103,3 +103,30 @@ def test_whole_anchor_invariant_but_relative_wrist_motion_visible(tmp_path):
         np.testing.assert_allclose(getattr(original, a), getattr(shifted, a), rtol=0., atol=1e-8)
     sv.targets[4, sv.slot_bid == sv.end_bodies[0], 0] += .1
     assert abs(sv.frame(4, q, True).point - original.point) > 1.e-4
+
+
+def test_shoulder_normals_and_clearance_are_separable(tmp_path):
+    path = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
+    r = load_robot("unitree_g1")
+    row = dict(dataset="boneseed", path=path.name, sha256=file_hash(path), id="test", scene="flat")
+    m = read(row, tmp_path, r, rig=conftest.RIG, realtime_fps=120.)
+    target = construct(m, r)["team"]
+    q = r.bind_qpos.copy()
+    q[2] = .78
+    q[22:25] = [.2, .5, -.4]
+    a = SoftSolver(r, target, Weights(12000., 24000.))
+    b = SoftSolver(r, target, Weights(12000., 24000.))
+    c = SoftSolver(r, target, Weights(12000., 24000.))
+    b.surface_balance(.002, .15)
+    c.surface_balance(.010, 0.)
+    np.testing.assert_allclose(np.minimum(a.margin, .002), b.margin)
+    np.testing.assert_array_equal(a.coll.body_pairs, b.coll.body_pairs)
+    assert a.cfg == b.cfg == c.cfg
+    fa, fb, fc = [sv.frame(3, q, True) for sv in (a, b, c)]
+    assert fa.normal > fb.normal > fc.normal and fa.point == fb.point == fc.point
+    for name in ("normal", "g", "H"):
+        expected = .15 * getattr(fa, name) + .85 * getattr(fc, name)
+        np.testing.assert_allclose(getattr(fb, name), expected, atol=1e-9)
+    np.testing.assert_allclose(a.margin, c.margin)
+    with pytest.raises(ValueError):
+        a.surface_balance(-.001, .5)

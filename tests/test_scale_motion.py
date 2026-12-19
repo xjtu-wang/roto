@@ -10,7 +10,7 @@ from roto.scale.soft import SoftSolver
 from roto.scale.targets import construct
 
 
-@pytest.mark.parametrize("mode", ["motion", "body", "body-no-body"])
+@pytest.mark.parametrize("mode", ["motion", "body", "body-no-body", "axis", "prior", "guard"])
 def test_motion_derivative(tmp_path, mode):
     bvh = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
     r = load_robot("unitree_g1")
@@ -18,11 +18,17 @@ def test_motion_derivative(tmp_path, mode):
     m = read(row, tmp_path, r, rig=conftest.RIG, realtime_fps=30.)
     target = construct(m, r)["team"]
     settings = COSTS[mode]
-    a = MotionSolver(r, target, settings, human=m)
     b = SoftSolver(r, target, settings.tracking, human=m)
     q = np.tile(r.bind_qpos, (len(m.time), 1))
     q[:, 2] = .8
     q[:, 22] = np.linspace(.25, .35, len(q))
+    seed = q.copy()
+    seed[:, 22] += .5
+    a = MotionSolver(r, target, settings, human=m, seed=seed)
+    if settings.branch:
+        assert np.all((a.trust >= 0.) & (a.trust <= 1.))
+        assert np.max(a.trust[:, 15]) > 0.
+        np.testing.assert_array_equal(a.trust[:, 12:15], 0.)
     rng = np.random.default_rng(4)
     dq = rng.normal(size=(len(q), a.nv))
     left, _, terms = a.assemble(q, .1)

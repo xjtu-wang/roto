@@ -53,6 +53,7 @@ class SoftSolver(Solver):
         self.settings = weights
         self.end_bodies = np.array([self.model.body(BODIES[i]).id for i in (12, 13, 6, 7)])
         self.goal = mapping.ends
+        self.reweighted = None
         self.precision = np.repeat([float(weights.wrist), float(weights.ankle)], 2)
         self.anchor = None
         if weights.stance_xy or weights.stance_z:
@@ -75,9 +76,35 @@ class SoftSolver(Solver):
                 force[ix] = w[:, None] * [weights.stance_xy, weights.stance_xy, weights.stance_z]
             self.anchor, self.strength = goals.reshape(self.T, 8, 3), force.reshape(self.T, 8, 3)
 
+    def surface_balance(self, clearance=.010, shoulder=1.):
+        """Vary positive self clearance and shoulder normals independently. Never drop collision pairs.
+
+        The original cutoffs for collision queries, floor margin and slope on actual penetration stay fixed.
+        Only the target clearance for a pair may decrease, never below the smaller of 1 mm and its rest value.
+        Call once before solving.
+        """
+        if (not .001 <= clearance <= self.cfg.coll_margin or not 0. <= shoulder <= 1.
+                or self.reweighted is not None):
+            raise ValueError("invalid or repeated surface adjustment")
+        self.margin = np.minimum(self.margin, clearance)
+        idx = np.flatnonzero(self.nmask & np.array(["_shoulder_" in n for n in self.body_names]))
+        self.reweighted = (idx, self.cfg.w_normal * shoulder)
+        if shoulder < 1.:
+            self.nmask = self.nmask.copy()
+            self.nmask[idx] = False
+
     def frame(self, t, qt, with_jac, coll_cutoff=collision.DISTMAX):
         fr = super().frame(t, qt, with_jac, coll_cutoff)
         d, w = self.data, self.settings
+        if self.reweighted is not None:
+            ids, c = self.reweighted
+            if 0. < c < self.cfg.w_normal:
+                res = (fr.n_s[ids] - self.normal_targets[t, ids]).ravel()
+                fr.normal += .5 * c * float(res @ res)
+                if with_jac:
+                    J = kin.normal_jacobians(fr.bj, self.slot_bid[ids], fr.n_s[ids]).reshape(-1, self.nv)
+                    fr.g += c * (J.T @ res)
+                    fr.H += c * (J.T @ J)
         e = d.xpos[self.end_bodies] - self.goal[t]
         value, lam, slope = radial(e, self.precision, w.radius, w.floor)
         fr.point += value

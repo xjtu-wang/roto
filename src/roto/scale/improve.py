@@ -9,6 +9,7 @@ from ..quality.source import file_hash
 from ..retarget.clip import versions, write_npz
 from .motion import COSTS, MotionSolver
 from .seed import feasible, load_path
+from .soft import SoftSolver, Weights
 from .study import execute, input_motion, parser, records, robot
 from .targets import SCALES, construct
 
@@ -34,12 +35,13 @@ def improve(record, scale, mode, args):
     m, r = input_motion(root), robot()
     plan = construct(m, r)[scale]
     start = perf_counter()
-    solver = MotionSolver(r, plan, COSTS[mode], human=m, max_iter=args.iterations)
-    q0 = feasible(solver, raw)
+    q0 = feasible(SoftSolver(r, plan, Weights()), raw)
+    solver = MotionSolver(r, plan, COSTS[mode], human=m, seed=q0, max_iter=args.iterations)
     q, log = solver.refine(q0)
     solve_s = perf_counter() - start
     trace = folder / (method + "-stages.npz")
-    write_npz(trace, initial=q0, refined=q)
+    extra = {"confidence": solver.trust} if COSTS[mode].branch else {}
+    write_npz(trace, initial=q0, refined=q, **extra)
     export(file, q, m, r, key)
     dump(dest, dict(**key, output_sha256=file_hash(file), solver=log, extra_s=solve_s,
                     max_projection_rad=np.max(np.abs(q0[:, 7:] - raw[:, 7:])), trace_sha256=file_hash(trace),

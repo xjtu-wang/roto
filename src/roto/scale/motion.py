@@ -5,7 +5,8 @@ import numpy as np
 
 from .. import collision, kin
 from ..quality.evidence import Evidence, Policy, smooth, unit
-from .soft import SoftSolver, Weights
+from .guard import ENDS, confidence
+from .soft import SoftSolver, Weights, radial
 from .targets import BODIES, LENGTHS
 
 
@@ -20,6 +21,9 @@ class MotionCost:
     base: float = 0.            # floating base position, m^-2
     pelvis: float = 0.          # squared chordal angle precisions
     chest: float = 0.
+    wrist_axis: float = 0.
+    ankle_axis: float = 0.
+    branch: float = 0.
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -43,15 +47,25 @@ def add_interval(stage, left, right, error, precision):
 
 class MotionSolver(SoftSolver):
     """Joint accuracy, motion fidelity, source contacts and time derivatives in one trajectory SQP."""
-    def __init__(self, robot, mapping, cost, *, human, max_iter=20):
+    def __init__(self, robot, mapping, cost, *, human, seed=None, max_iter=20):
         super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
         self.motion_cost = cost
         self.root = mapping.xyz[:, 0]
         self.body_ids = np.array([self.model.body(n).id for n in BODIES[:2]])
-        self.rot_ids = np.repeat(self.body_ids, 3)
-        self.rot_weight = .5 * np.repeat([cost.pelvis, cost.chest], 9)
-        if cost.pelvis or cost.chest:
-            self.rot_goal = mapping.filtered_rotations(.05)[:, :2].transpose(0, 1, 3, 2).reshape(self.T, -1)
+        precision = np.array([cost.pelvis, cost.chest, cost.wrist_axis, cost.wrist_axis,
+                              cost.ankle_axis, cost.ankle_axis])
+        selected = precision > 0.
+        self.rot_bodies = np.concatenate((self.body_ids, self.end_bodies))[selected]
+        self.rot_ids = np.repeat(self.rot_bodies, 3)
+        self.rot_weight = .5 * np.repeat(precision[selected], 9)
+        if len(self.rot_bodies):
+            index = np.array([0, 1, *ENDS])[selected]
+            self.rot_goal = mapping.filtered_rotations(.05)[:, index].transpose(0, 1, 3, 2).reshape(self.T, -1)
+        if cost.branch:
+            if seed is None or seed.shape != (self.T, self.model.nq):
+                raise ValueError("branch protection requires the full initialization")
+            self.prior = seed[:, 7:].copy()
+            self.trust = confidence(robot, mapping, human, seed)
         evidence = Evidence(human, robot, Policy())
         self.trajectory = np.empty((self.T, 12))
         self.jac = np.empty((self.T, 12, self.nv))
@@ -59,9 +73,9 @@ class MotionSolver(SoftSolver):
         self.travel = np.diff(desired, axis=0).reshape(-1, 12)
         # Avoid forcing a planted foot to follow the source ankle's XY velocity through a pivot.
         strength = evidence.confidence.max(axis=2)
-        confidence = np.maximum(strength[1:], strength[:-1])
+        planted = np.maximum(strength[1:], strength[:-1])
         weights = np.full((self.T - 1, 4, 3), (self.fps * cost.horizon_s) ** 2) * self.precision[None, :, None]
-        weights[:, 2:, :2] *= (1. - .95 * confidence[:, :, None])
+        weights[:, 2:, :2] *= (1. - .95 * planted[:, :, None])
         self.travel_w = weights.reshape(-1, 12)
         self.arm_bodies = np.array([self.model.body(n).id for n in BODIES[8:14]])
         p = human.joints
@@ -90,14 +104,22 @@ class MotionSolver(SoftSolver):
                 J = fr.bj.jacp[self.body_ids[0]]
                 fr.g += cost.base * (J.T @ e)
                 fr.H += cost.base * (J.T @ J)
-        if cost.pelvis or cost.chest:
-            axes = self.data.xmat[self.body_ids].reshape(-1, 3, 3).transpose(0, 2, 1).reshape(-1, 3)
+        if len(self.rot_bodies):
+            axes = self.data.xmat[self.rot_bodies].reshape(-1, 3, 3).transpose(0, 2, 1).reshape(-1, 3)
             e = axes.ravel() - self.rot_goal[t]
             fr.point += .5 * float(self.rot_weight @ (e * e))
             if with_jac:
                 J = kin.normal_jacobians(fr.bj, self.rot_ids, axes).reshape(-1, self.nv)
                 fr.g += J.T @ (self.rot_weight * e)
                 fr.H += J.T @ (self.rot_weight[:, None] * J)
+        if cost.branch:
+            # Soft per-joint cost on limited hinges. Its derivative is small near the seed.
+            e = (qt[7:] - self.prior[t])[:, None]
+            v, lam, slope = radial(e, self.trust[t] * cost.branch, .25, .04)
+            fr.point += v
+            if with_jac:
+                fr.g[6:] += lam * e[:, 0]
+                fr.H[self.hinge_dof, self.hinge_dof] += lam + slope * e[:, 0]**2
         w = self.motion_cost.direction
         if w:
             arm = self.data.xpos[self.arm_bodies]
@@ -143,6 +165,9 @@ COSTS = {
                                smoothness=7., root_smoothness=3.), .036, 550., 4200.,
                        base=6400., pelvis=64., chest=80.),
 }
+COSTS["axis"] = replace(COSTS["body"], wrist_axis=12., ankle_axis=35.)
+COSTS["prior"] = replace(COSTS["body"], branch=5.)
+COSTS["guard"] = replace(COSTS["axis"], branch=5.)
 
 
 def ablations(cost):
@@ -158,6 +183,10 @@ def ablations(cost):
     if cost.base or cost.chest or cost.pelvis:
         variants.update(body=replace(cost, base=0., pelvis=0., chest=0.),
                         base=replace(cost, base=0.), orientation=replace(cost, pelvis=0., chest=0.))
+    if cost.wrist_axis or cost.ankle_axis:
+        variants.update(axis=replace(cost, wrist_axis=0., ankle_axis=0.))
+    if cost.branch:
+        variants.update(prior=replace(cost, branch=0.))
     return variants
 
 

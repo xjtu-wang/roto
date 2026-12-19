@@ -12,7 +12,9 @@ from .study import PRESETS, execute, input_motion, parser, records, robot
 from .targets import construct, without_base_offset
 
 SEEDS = {"same": "team/initial", "ik": "team/hierarchy-start", "lm": "team/hierarchy",
-         "r3": "r3/initial", "r3fit": "r3/firm", "native": "native/initial", "offset": "team/initial"}
+         "r3": "r3/initial", "r3fit": "r3/firm", "native": "native/initial", "offset": "team/initial",
+         "close": "team/hierarchy", "normal": "team/hierarchy", "both": "team/hierarchy"}
+SURFACE = {"close": (.002, 1.), "normal": (.010, .15), "both": (.002, .15)}
 
 
 def feasible(solver, q):
@@ -74,6 +76,8 @@ def seed_trial(record, mode, args):
     file, dest = folder / (label + ".npz"), folder / (label + ".json")
     key = dict(input_record=record, version=args.version, source_hash=meta["human_sha256"], seed=SEEDS[mode],
                seed_sha256=digest, method=label, scale="team", max_iter=30, weights=asdict(PRESETS["firm"]))
+    if mode in SURFACE:
+        key.update(clearance=SURFACE[mode][0], shoulder=SURFACE[mode][1])
     if dest.exists():
         old = load(dest)
         if any(old.get(k) != v for k, v in key.items()) or old["output_sha256"] != file_hash(file):
@@ -84,6 +88,8 @@ def seed_trial(record, mode, args):
     plan = without_base_offset(m, r, team) if mode == "offset" else team
     tic = perf_counter()
     sv = SoftSolver(r, plan, PRESETS["firm"], human=m, max_iter=30)
+    if mode in SURFACE:
+        sv.surface_balance(*SURFACE[mode])
     q0 = feasible(sv, original)
     q, info = sv.refine(q0)
     solve_s = perf_counter() - tic
