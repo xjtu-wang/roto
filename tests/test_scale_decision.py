@@ -93,3 +93,13 @@ def test_reducing_long_travel_without_losing_the_event():
     assert choose(old, [new])[0] == "team/alt"
     assert "larger_long_excursion" in reasons(new, old)
     assert loss(old) == loss(dict(old, worstLocal=2.8))
+
+def test_static_opposite_elbow_is_independent_of_a_jump():
+    e = dict(part="left_arm", start=186, stop=241, peak=199, peak_deg=115.)
+    events = evidence(dict(events=[], speed_peaks=[], branch_review=[]),
+                      dict(stages=dict(export=dict(long=[], events=[])), swivel=dict(strict=dict(windows=[e]))))
+    old = trial(elbowWindows=1, evidence=events)
+    new = trial("team/restored", elbowWindows=0)
+    assert needs_retry(old)
+    assert choose(old, [new])[0] == "team/restored"
+    assert "unmatched_elbow_left_arm" in reasons(new, old)

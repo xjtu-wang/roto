@@ -40,14 +40,14 @@ def loss(row):
     parts = {key: weight * (math.hypot(1., row[key] / scale) - 1.) for key, (scale, weight) in SCALES.items()
              if row.get(key) is not None}
     parts.update(review=.6*row["local"] + .45*row["detour"] + .18*row["excess"] + .45*row["world"]
-                 + .25*row["longArcs"],
+                 + .25*row["longArcs"] + .6*(row.get("elbowWindows") or 0),
                  defects=.5*sum(row["issues"].get(k, 0) for k in PROTECTED)
                          + .2*row["issues"].get("jitter", 0) + .6*row["speedMissing"])
     return parts
 
 
 def needs_retry(row):
-    return bool(row["issues"] or row["suspects"] or row["longArcs"])
+    return bool(row["issues"] or row["suspects"] or row["longArcs"] or row.get("elbowWindows"))
 
 
 def evidence(review, audit):
@@ -58,6 +58,9 @@ def evidence(review, audit):
         index[(name, part)].append((event["start"], event["stop"], event["peak"], rad))
 
     exported = audit["stages"]["export"]
+    for e in audit.get("swivel", {}).get("strict", {}).get("windows", ()):
+        if e["part"].endswith("_arm"):
+            add("elbow", e["part"], e, math.radians(e["peak_deg"]))
     for e in exported["long"]:
         add("long_arc", e["part"], e, e["excursion"])
     for e in exported["events"]:
@@ -125,6 +128,8 @@ def reasons(old, new):
         out.append("lost_pass")
     if new["local"] > old["local"] or new["world"] > old["world"] or new["suspects"] > old["suspects"]:
         out.append("more_suspects")
+    if (new.get("elbowWindows") or 0) > (old.get("elbowWindows") or 0):
+        out.append("new_elbow")
     if new["worstLocal"] > old["worstLocal"] + .05:
         out.append("larger_excursion")
     if (new.get("worstLong") or 0.) > (old.get("worstLong") or 0.) + .05:
@@ -132,6 +137,7 @@ def reasons(old, new):
     if (needs_retry(old) and new["suspects"] >= old["suspects"] and new["longArcs"] >= old["longArcs"]
             and new["worstLocal"] > old["worstLocal"] - .15
             and (new.get("worstLong") or 0.) > (old.get("worstLong") or 0.) - .15
+            and (new.get("elbowWindows") or 0) >= (old.get("elbowWindows") or 0)
             and not any(new["issues"].get(k, 0) < n for k, n in old["issues"].items())):
         out.append("no_target_reduction")
     for k, slack in (("base95", 4.), ("chestDeg95", 2.), ("wristDeg95", 4.), ("upper95", 5.),

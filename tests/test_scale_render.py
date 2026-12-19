@@ -8,12 +8,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from scipy.spatial.transform import Rotation
 
 from roto import load_robot
 from roto.quality.files import export
 from roto.scale import render as entry
+from roto.scale.controls import elbow_orbit
 from roto.scale.counterfactual import known
 from roto.scale.overlap import project
 
@@ -78,6 +79,46 @@ def test_same_measurement_on_human_and_both_g1_poses(scene):
         entry.signal(m, robot, [b, q], "not_a_measure", 2)
 
 
+@pytest.mark.parametrize("side,offset", [("left", 0), ("right", 1)])
+def test_unobservable_swivel_is_missing_on_the_correct_side(scene, side, offset):
+    robot, m, b, q = scene
+    x = m.joints.copy()
+    x[3:6, 18+offset] = .5*(x[3:6, 16+offset]+x[3:6, 20+offset])
+    motion = replace(m, joints=x)
+    result = entry.signal(motion, robot, [b, q], side+"_swivel", 1)
+    y = result["values"]
+    assert np.isnan(y[:, 3:6]).all()
+    assert y[1, -1] > 1.
+    np.testing.assert_array_equal(np.isfinite(y), result["valid"])
+    assert np.all(~result["strict"] | result["valid"])
+    other = entry.signal(motion, robot, [b, q], entry.SIDES[1-offset]+"_swivel", 1)
+    assert other["valid"].all()
+
+
+def test_swivel_fk_and_chart_never_connect_a_missing_run(scene):
+    robot, m, *_ = scene
+    orbit = elbow_orbit(robot)
+    good, bad = (np.tile(x, (9, 1)) for x in (orbit[0], orbit[-1]))
+    human = known(robot, good, 120.).xyz
+    human[3:6, 18] = .5*(human[3:6, 16]+human[3:6, 20])
+    panel = entry._Panels.__new__(entry._Panels)
+    panel.signal = entry.signal(replace(m, joints=human), robot, [good, bad], "left_swivel", 1)
+    panel.start, panel.stop, panel.w, panel.h, panel.chart_height = 1, 8, 320, 240, 100
+    panel.graph = panel.signal["values"][:, 1:8]/180.
+    panel.fonts = [ImageFont.load_default()]*5
+    assert 117. < panel.signal["values"][2, 1] < 119.
+    frame = Image.new("RGB", (960, 388))
+    panel.chart(ImageDraw.Draw(frame), 2, 4)
+    pixels = np.asarray(frame)[320:380, 700:943]
+    lines = (pixels == [49, 225, 202]).all(-1) | (pixels == [146, 201, 202]).all(-1)
+    assert lines[:, :44].any() and lines[:, -44:].any() and not lines[:, 50:190].any()
+    assert not (pixels == [255, 242, 217]).all(-1).any()  # no marker at an invalid cursor
+    panel.signal["valid"][:] = False
+    panel.graph[:] = np.nan
+    panel.chart(ImageDraw.Draw(frame), 2, 4)
+    assert not (np.asarray(frame) == [49, 225, 202]).all(-1).any()
+
+
 def test_batch_paths_and_item_override(tmp_path, monkeypatch):
     jobs = [dict(human="input.npz", first="left.npz", second="right.npz", out="clips/A", start=3, stop=9),
             dict(human="input.npz", first="left.npz", second="right.npz", out="clips/B", view="top", metric="overlap")]
@@ -108,12 +149,17 @@ def test_reject_misaligned_exports_before_rendering(tmp_path, scene):
 @pytest.mark.skipif(os.environ.get("MUJOCO_GL") not in ("egl", "osmesa")
                     or not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
                     reason="set MUJOCO_GL=egl or osmesa with ffmpeg and ffprobe for a headless encoding test")
-def test_headless_encode_decode_at_both_speeds(tmp_path, scene):
+@pytest.mark.parametrize("metric", ["overlap", "left_swivel"])
+def test_headless_encode_decode_at_both_speeds(tmp_path, scene, metric):
     robot, m, b, q = scene
+    if metric == "left_swivel":
+        x = m.joints.copy()
+        x[3:6, 18] = .5*(x[3:6, 16]+x[3:6, 20])
+        m = replace(m, joints=x)
     m.save(tmp_path/"human.npz")
     export(tmp_path/"a.npz", b, m, robot, {})
     export(tmp_path/"b.npz", q, m, robot, {})
-    job = dict(human="human.npz", first="a.npz", second="b.npz", out="film", metric="overlap",
+    job = dict(human="human.npz", first="a.npz", second="b.npz", out="film", metric=metric,
                labels=["DAMPED", "TOPOLOGY"], size=[360, 288])
     batch = tmp_path/"jobs.json"
     batch.write_text(json.dumps([job]))
@@ -133,7 +179,11 @@ def test_headless_encode_decode_at_both_speeds(tmp_path, scene):
     with np.load(folder/"metric.npz", allow_pickle=False) as trace:
         np.testing.assert_array_equal(trace["source_frame"], m.source_frame)
         assert trace["values"].shape == (3, 9)
+        if metric == "left_swivel":
+            assert np.isnan(trace["values"][:, 3:6]).all()
+            np.testing.assert_array_equal(trace["valid"], np.isfinite(trace["values"]))
+            assert np.all(~trace["strict"] | trace["valid"])
     files = [tmp_path/job[k] for k in ("human", "first", "second", "out")]
-    assert entry.render(*files, labels=job["labels"], size=job["size"], metric="overlap") == key
+    assert entry.render(*files, labels=job["labels"], size=job["size"], metric=metric) == key
     with pytest.raises(FileExistsError):
         entry.render(*files, labels=job["labels"], size=job["size"], metric="left_upper")

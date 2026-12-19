@@ -14,6 +14,8 @@ Example windows.json (relative paths resolve beside the manifest, both bounds ar
 The overlap curve is the signed interior crossing margin in mm. left_upper and right_upper show
 direction relative to the initial human upper arm in chest coordinates. The _upper_error curves
 compare each world direction to the simultaneous human pose. _upper_arc shows local rotational travel.
+left_swivel and right_swivel measure elbow direction error after shoulder-wrist axis alignment.
+Gaps mark unobservable samples. metric.npz includes both valid and strict visibility masks for these.
 """
 import argparse
 import json
@@ -26,7 +28,7 @@ import numpy as np
 from PIL import ImageDraw
 
 from .. import kin, load_robot
-from ..quality.evidence import chest_axes, unit
+from ..quality.evidence import chest_axes, spans, unit
 from ..quality.files import dump
 from ..quality.render import NAVY, VIEWS, Panels
 from ..quality.replay import read_export, sole_samples, source_soles
@@ -34,6 +36,7 @@ from ..quality.source import Motion, file_hash
 from ..retarget.clip import write_npz
 from .local import body_poses, robot_chain, source_chain
 from .overlap import project
+from .swivel import trace as swivel_trace
 from .targets import JOINT_IDS
 
 SOURCE_FPS = 120
@@ -42,7 +45,7 @@ STRIDES = {"normal": 4, "quarter": 1}
 CROSS = {"overlap": (2, "CROSSING MARGIN"), "cross_depth": (1, "L-R DEPTH"), "cross_gap": (0, "PROJECTED GAP")}
 SIDES = ("left", "right")
 METRICS = (*CROSS, "wrists", *(f"{s}_{k}" for s in SIDES for k in
-                              ("upper", "upper_error", "upper_arc", "reach", "hand", "bend", "foot")))
+                              ("upper", "upper_error", "upper_arc", "reach", "hand", "bend", "foot", "swivel")))
 
 
 def samples(n, start, stop, speed="both"):
@@ -56,6 +59,18 @@ def samples(n, start, stop, speed="both"):
 
 def _angle(a, b):
     return np.rad2deg(np.arctan2(np.linalg.norm(np.cross(a, b), axis=-1), (a*b).sum(-1)))
+
+
+def _swivel(human, points, side):
+    rows = []
+    for p in points:
+        xyz = np.zeros_like(human.joints)
+        xyz[:, JOINT_IDS] = p
+        rows.append(swivel_trace(human.joints, xyz, side+"_arm"))
+    return dict(title=side.upper()+" SWIVEL ERROR", unit="deg",
+                values=np.stack([r["angle_deg"] for r in rows]),
+                valid=np.stack([r["valid"] for r in rows]),
+                strict=np.stack([r["strict"] for r in rows]))
 
 
 def signal(human, robot, poses, metric, start):
@@ -73,6 +88,8 @@ def signal(human, robot, poses, metric, start):
         values = 1000.*np.stack([np.linalg.norm(p[:, 12]-p[:, 13], axis=1) for p in points])
     else:
         side, kind = metric.split("_", 1)
+        if kind == "swivel":
+            return _swivel(human, points, side)
         f = SIDES.index(side)
         a = np.stack([p[:, 10+f]-p[:, 8+f] for p in points])
         b = np.stack([p[:, 12+f]-p[:, 10+f] for p in points])
@@ -117,7 +134,7 @@ class _Panels(Panels):
             self.fixed.distance, self.fixed.azimuth, self.fixed.elevation = camera[3:]
         if self.signal:
             values = self.signal["values"][:, self.start:self.stop]
-            lo, hi = self.limits
+            lo, hi = (0., 180.) if "valid" in self.signal else self.limits
             hi = max(hi, 0.)
             self.limits = lo, hi
             self.graph = (values-lo)/(hi-lo)
@@ -128,6 +145,9 @@ class _Panels(Panels):
         return self.fixed
 
     def chart(self, draw, i, t):
+        if "valid" in self.signal:
+            self._swivel_chart(draw, i, t)
+            return
         super().chart(draw, i, t)
         lo, hi = self.limits
         if lo < 0. < hi:
@@ -138,6 +158,35 @@ class _Panels(Panels):
             for x in range(x0, x1-3, 8):
                 if abs(x-k) > 7:
                     draw.line((x, y, x+3, y), "#88A1B7")
+
+    def _swivel_chart(self, draw, i, t):
+        """Keep the physical time cursor even when the elbow is straight. Never fill or connect a gap."""
+        y = self.h+48
+        x0, x1 = i*self.w+60, (i+1)*self.w-18
+        valid = self.signal["valid"][i, self.start:self.stop]
+        j = t-self.start
+        value = f"{self.signal['values'][i, t]:.1f} deg" if valid[j] else ""
+        draw.rectangle((x0-60, y, x1+17, y+self.chart_height-1), fill="#20354A")
+        draw.text((x0-42, y+9), self.signal["title"], "#D3E5F0", self.fonts[2])
+        draw.text((x1, y+7), value, "#FFFFFF", self.fonts[4], anchor="ra")
+        for v, h in ((0, y+86), (90, y+62), (180, y+38)):
+            draw.text((x0-7, h-1), str(v), "#98B7CD", self.fonts[3], anchor="rm")
+            draw.line((x0, h, x1, h), "#58728B" if v == 90 else "#38536A")
+        xs = np.linspace(x0, x1, len(valid))
+        ys = y+86-48*self.graph[i]
+        for a, b in spans(valid):
+            if a == b:
+                draw.ellipse((xs[a]-1, ys[a]-1, xs[a]+1, ys[a]+1), fill="#31E1CA" if a <= j else "#92C9CA")
+                continue
+            curve = list(zip(xs[a:b+1].tolist(), ys[a:b+1].tolist()))
+            draw.line(curve, fill="#92C9CA", width=2)
+            if j > a:
+                draw.line(curve[:j-a+1], fill="#31E1CA", width=3)
+        draw.line((xs[j], y+33, xs[j], y+91), "#FDB76F", 2)
+        if valid[j]:
+            draw.ellipse((xs[j]-4, ys[j]-4, xs[j]+4, ys[j]+4), fill="#FFF2D9")
+        if i:
+            draw.line((x0-60, y, x0-60, y+self.chart_height), NAVY, 2)
 
     def stamp(self, image, mode):
         draw = ImageDraw.Draw(image)
@@ -225,7 +274,8 @@ def render(human, first, second, out, *, start=0, stop=None, view="front", label
             frames = np.arange(start, stop+1)
             write_npz(folder/"metric.npz", frames=frames, source_frame=motion.source_frame[frames],
                       time=motion.time[frames], values=trace["values"][:, frames], unit=trace["unit"],
-                      title=trace["title"], labels=np.array(["HUMAN", *labels]))
+                      title=trace["title"], labels=np.array(["HUMAN", *labels]),
+                      **{k: trace[k][:, frames] for k in ("valid", "strict") if k in trace})
         files = {p.name: file_hash(p) for p in folder.iterdir()}
         result = dict(config=config, input_fps=SOURCE_FPS, output_fps=OUTPUT_FPS, frames=indices,
                       camera=fixed, preview_frame=preview, files=files)

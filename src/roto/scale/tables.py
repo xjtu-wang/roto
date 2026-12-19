@@ -199,6 +199,10 @@ def combine(items):
                   longClips=sum(r["longArcs"] > 0 for r in rows) if full else None,
                   clear=sum(bool(r["passed"] and not r["suspects"] and not r["longArcs"])
                             for r in rows) if full else None)
+    observed = all(result[name+"Windows"] is not None for name in BENDS)
+    result["screened"] = (sum(bool(r["passed"] and not r["suspects"] and not r["longArcs"]
+                                    and not r["elbowWindows"] and not r["kneeWindows"])
+                              for r in rows) if full and observed else None)
     result.update(n=len(rows), issues=dict(issues), timePerMin=60*total("seconds") / total("duration"),
                   solver=dict(Counter(r["status"] or "other" for r in rows)),
                   clean=sum(r["passed"] and not r["suspects"] for r in rows))

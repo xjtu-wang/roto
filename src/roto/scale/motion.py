@@ -326,6 +326,7 @@ COSTS["inside"] = replace(COSTS["damped"], topology=160000.)
 COSTS["balanced"] = replace(COSTS["signed"], prominence=15000., hand_returns=6000.)
 COSTS["bounded"] = replace(COSTS["balanced"], arc=10.)
 COSTS["interior"] = replace(COSTS["bounded"], reserve=160.)
+COSTS["reserve80"] = replace(COSTS["bounded"], reserve=80.)
 
 
 def ablations(cost):
