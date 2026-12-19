@@ -106,6 +106,9 @@ def inspect_clip(job):
         current = check_record(v, first, original)
         selected = first
         arms = {}
+        count = freeze["promotion_substeps"]
+        strict = replace(cfg, min_substeps=count, max_substeps=count)
+        dense_verifier = Verifier(geo.robot, motion, strict, geo)
         if original["events"]:
             config = load(repair / "config.json")
             if (config["start"] != initial or config["mode"] != "paired" or config["budget_s"] != freeze["budget_s"]
@@ -130,9 +133,9 @@ def inspect_clip(job):
                 arms[arm] = current["export_sha256"]
                 if arm == "targeted":
                     selected = candidate
-        count = freeze["promotion_substeps"]
-        strict = replace(cfg, min_substeps=count, max_substeps=count)
-        dense = Verifier(geo.robot, motion, strict, geo).check(selected)
+                elif current["export_sha256"] != original["export_sha256"]:
+                    dump(out / "dense-continue.json", dense_verifier.check(candidate))
+        dense = dense_verifier.check(selected)
         dump(out / "dense.json", dense)
         ok = admitted(original, current, dense, original["fallback"])
         record = dict(id=name, status=current["status"], dense_status=dense["status"], admitted=ok, arms=arms,

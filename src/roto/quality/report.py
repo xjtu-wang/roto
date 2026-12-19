@@ -94,6 +94,8 @@ def read_method(args, entry, solved, method, initial, freeze, approval, cfg):
     if args.dense and not stage and not method_info["fallback"]:
         if method == "targeted":
             dense = load(args.release / "checks" / name / "dense.json")
+        elif method == "continue" and record["export_sha256"] != solved["files"][label + ".npz"]:
+            dense = load(args.release / "checks" / name / "dense-continue.json")
         else:
             # Continuation may use the baseline's dense result only if the bytes are identical.
             dense = load(args.dense / name / (label + ".json"))
