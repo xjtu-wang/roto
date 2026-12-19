@@ -3,6 +3,8 @@ from time import perf_counter
 
 import mujoco
 import numpy as np
+from scipy.sparse import diags, eye
+from scipy.sparse.linalg import spsolve
 from scipy.spatial.transform import Rotation
 
 from .. import collision, kin
@@ -160,12 +162,54 @@ class _Arms:
         return Costs(node, edge, triple)
 
 
-def alternate(robot, mapping, human, q, events):
+def _smooth(arm, trajectory, chosen, s, first, last, seconds):
+    """Regularize actual hinge angles in physical time, including second differences across both seams.
+
+    Minimize ||x - chosen||² + (seconds * fps)^4 ||D2 x||² with the two neighbours on each existing
+    side fixed. Restrict the result to the joint box and the reachable cones of the fixed endpoints,
+    then remove speed overshoots symmetrically. No angle wrapping or fictitious stops at clip ends.
+    """
+    begin, end = max(0, first-2), min(len(trajectory), last+3)
+    x = trajectory[begin:end, arm.cols].copy()
+    x[s.start-begin:s.stop-begin] = chosen[:, arm.cols]
+    n = len(x)
+    a, b = first-begin, last-begin+1
+    if n < 3:
+        return chosen.copy()
+    d2 = diags((1., -2., 1.), (0, 1, 2), shape=(n-2, n))
+    penalty = (seconds * arm.fps)**4 * (d2.T @ d2)
+    free = slice(a, b)
+    lhs = eye(b-a, format="csc") + penalty.tocsc()[free, free]
+    x[free] += spsolve(lhs, -(penalty @ x)[free])
+    step = arm.vmax / arm.fps
+    t = np.arange(a, b)[:, None]
+    lo, hi = arm.lo, arm.hi
+    for i in (a-1, b):
+        if 0 <= i < n:
+            radius = np.abs(t-i) * step
+            lo, hi = np.maximum(lo, x[i]-radius), np.minimum(hi, x[i]+radius)
+    x[free] = np.clip(x[free], lo, hi)
+    # Upper and lower rate-limited envelopes agree wherever the unconstrained result is feasible.
+    low, high = x[free].copy(), x[free].copy()
+    for y, z in ((low, high), (low[::-1], high[::-1])):
+        for i in range(1, len(y)):
+            y[i] = np.minimum(y[i], y[i-1]+step)
+            z[i] = np.maximum(z[i], z[i-1]-step)
+    result = chosen.copy()
+    result[first-s.start:last-s.start+1, arm.cols] = .5*(low+high)
+    return result
+
+
+def alternate(robot, mapping, human, q, events, *, smoothing_s=0., include_original=True):
     """Return one full G1 initialization and diagnostics for each corroborated arm interval.
 
     This function is a proposal generator. Use repair.propose to test the stitched version, then independently
-    recheck the complete export. If no feasible replacement exists the original poses stay in the bank.
+    recheck the complete export. With include_original=False the original is only a diagnostic reference:
+    a more expensive IK route can seed the refinement. An infeasible search always leaves the input intact.
+    Optional post-route smoothing is retained only when it improves the same physical path objective.
     """
+    if not np.isfinite(smoothing_s) or smoothing_s < 0.:
+        raise ValueError("smoothing_s must be finite and nonnegative")
     m = kin.load_model(robot.model_path)
     validate_g1(m)
     n = len(human.time)
@@ -183,26 +227,47 @@ def alternate(robot, mapping, human, q, events):
         parts = sorted({e["part"] for e in block["events"]})
         arm = _Arms(m, mapping, human, parts, s)
         original = out[s].copy()
-        paths = {"retained": original}
+        paths = {"retained": original} if include_original else {}
         for label, step in (("forward", 1), ("reverse", -1)):
             candidate = arm.sweep(original, step, left, right)
             if candidate is not None:
                 paths[label] = candidate
+        trial = dict(first=a, last=b, parts=parts, names=list(paths), changed=False,
+                     include_original=include_original, smoothing_s=smoothing_s, smoothed=False)
+        zeros = np.zeros(len(original), dtype=int)
+        if not include_original:
+            trial["initial"] = arm.scores(original[:, None]).value(zeros)
+        if not paths:
+            logs.append(clean(dict(**trial, whole=[], objective=None, first_break=None,
+                                   fallback="no_ik_track", seconds=perf_counter()-start)))
+            continue
         grid = np.stack(list(paths.values()), axis=1)
         costs = arm.scores(grid)
         route, whole = cheapest(costs), cheapest(costs, whole=True)
         # Identical reconstructions can differ by roundoff. Prefer one path to artificial label switches.
         if whole.pick is not None and np.isclose(route.cost, whole.cost, atol=1.e-8, rtol=1.e-10):
             route = whole
-        baseline = costs.value(np.zeros(len(grid), dtype=int))
-        trial = dict(first=a, last=b, parts=parts, names=list(paths), initial=baseline,
-                     whole=[costs.value(np.full(len(grid), i)) for i in range(len(paths))],
-                     objective=route.cost, first_break=route.first_break, changed=False)
-        if route.pick is not None and route.cost < baseline-1.e-7:
+        if include_original:
+            trial["initial"] = costs.value(zeros)
+        trial.update(whole=[costs.value(np.full(len(grid), i)) for i in range(len(paths))],
+                     objective=route.cost, route_objective=route.cost, first_break=route.first_break)
+        if route.pick is None:
+            trial["fallback"] = "no_feasible_route"
+        else:
             chosen = grid[np.arange(len(grid)), route.pick]
-            out[s] = chosen
-            trial.update(used=np.bincount(route.pick, minlength=len(paths)),
-                         switches=np.count_nonzero(np.diff(route.pick)),
-                         changed=not np.array_equal(original, chosen))
+            if smoothing_s:
+                candidate = _smooth(arm, out, chosen, s, a, b, smoothing_s)
+                score = arm.scores(candidate[:, None]).value(zeros)
+                trial["smoothed_objective"] = score
+                if score < route.cost-1.e-7:
+                    chosen = candidate
+                    trial.update(smoothed=True, objective=score)
+            if not include_original or trial["objective"] < trial["initial"]-1.e-7:
+                out[s] = chosen
+                trial.update(used=np.bincount(route.pick, minlength=len(paths)),
+                             switches=np.count_nonzero(np.diff(route.pick)),
+                             changed=not np.array_equal(original, chosen))
+            else:
+                trial["fallback"] = "no_improvement"
         logs.append(clean(dict(**trial, seconds=perf_counter()-start)))
     return out, logs

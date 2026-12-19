@@ -28,7 +28,8 @@ def trial(record, scale, args):
     key = dict(input_record=record, source_hash=source["human_sha256"], version=args.version, scale=scale,
                method=args.tag, seed=args.initial, seed_sha256=digest, alternate=args.alternate,
                max_iter=args.iterations, cost=args.cost, config=asdict(COSTS[args.cost]),
-               prefer_alternate=args.prefer_alternate, fixed_body=args.fixed_body)
+               prefer_alternate=args.prefer_alternate, fixed_body=args.fixed_body,
+               ik_only=args.ik_only, smoothing_s=args.arm_smoothing)
     dest, path = folder/(args.tag+".json"), folder/(args.tag+".npz")
     if dest.exists():
         cached = load(dest)
@@ -45,7 +46,8 @@ def trial(record, scale, args):
     if suspects and args.alternate != "none":
         if args.alternate == "arms":
             from .alternate import alternate
-            seed, details = alternate(r, plan, m, q, events)
+            seed, details = alternate(r, plan, m, q, events, smoothing_s=args.arm_smoothing,
+                                      include_original=not args.ik_only)
         else:
             seed, other, seed_cost = load_path(clip, scale+"/"+args.alternate)
             if args.alternate == parent.get("seed") and other == parent.get("initial_sha256"):
@@ -87,12 +89,18 @@ def main():
     p.add_argument("--prefer-alternate", action="store_true",
                    help="give the single SQP budget to the alternate start if feasible")
     p.add_argument("--fixed-body", action="store_true", help="only move the flagged limbs")
+    p.add_argument("--ik-only", action="store_true", help="keep only forward and reverse arm proposals in DP")
+    p.add_argument("--arm-smoothing", default=0., type=float, help="second-difference regularization time in seconds")
     p.add_argument("--iterations", type=int, default=16)
     p.add_argument("--tag", required=True)
     args = p.parse_args()
     names = [args.initial, args.alternate, args.tag]
     if (not all(k.replace("-", "").isalnum() for k in names) or len(set(names)) != 3 or args.iterations < 0):
         p.error("provide different, simple method names and nonnegative iterations")
+    if not np.isfinite(args.arm_smoothing) or args.arm_smoothing < 0:
+        p.error("use a finite, nonnegative smoothing time")
+    if (args.ik_only or args.arm_smoothing) and args.alternate != "arms":
+        p.error("arm routing and arm smoothing require --alternate arms")
     args.version = versions(robot())
     if args.version["git_dirty"]:
         p.error("use a clean checkout")

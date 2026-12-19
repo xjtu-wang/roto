@@ -7,7 +7,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from roto import kin, load_robot
-from roto.scale.alternate import _Arms, alternate
+from roto.scale.alternate import _Arms, _smooth, alternate
 from roto.scale.controls import elbow_orbit, synthetic
 from roto.scale.counterfactual import known
 from roto.scale.local import inspect
@@ -127,3 +127,95 @@ def test_invalid_poses_and_ignored_legs(g1):
     result, logs = alternate(g1, target, target.motion, bad, [dict(part="right_leg", reason="local", start=0, stop=8)])
     assert not logs
     np.testing.assert_array_equal(result, bad)
+
+
+def test_original_is_a_reference_only_when_excluded(g1):
+    # A matched non-rigid gesture is cheaper than either IK seed. Force a review for this control only.
+    truth, _ = swing(g1)
+    truth[:, 25] += .28*np.cos(np.arange(len(truth))*.1)
+    m = known(g1, truth, 60)
+    events = [dict(part="left_arm", reason="local", start=50, stop=70)]
+    args = g1, m, m.motion, truth, events
+    retained, logs = alternate(*args)
+    assert logs[0]["names"][0] == "retained" and not logs[0]["changed"]
+    np.testing.assert_array_equal(retained, truth)
+    forced, logs = alternate(*args, include_original=False)
+    row = logs[0]
+    assert row["names"] == ["forward", "reverse"] and row["changed"]
+    assert row["initial"] < row["objective"] <= min(row["whole"])+1.e-8
+    assert sum(row["used"]) == row["last"]-row["first"]+3
+    assert np.max(np.abs(forced-truth)) > .01
+    # Excessive smoothing destroys this gesture. Rescoring must recover the unsmoothed IK path.
+    safeguarded, logs = alternate(*args, include_original=False, smoothing_s=.25)
+    assert logs[0]["smoothed_objective"] > row["objective"] and not logs[0]["smoothed"]
+    np.testing.assert_array_equal(safeguarded, forced)
+
+
+def test_forced_search_without_feasible_candidates(g1, monkeypatch):
+    truth, bad = swing(g1)
+    m = known(g1, truth, 60)
+    args = g1, m, m.motion, bad, inspect(m.motion, g1, bad)
+    for width in (-.001, np.nan, np.inf):
+        with pytest.raises(ValueError, match="smoothing_s"):
+            alternate(*args, smoothing_s=width)
+    monkeypatch.setattr(_Arms, "sweep", lambda *args: None)
+    out, logs = alternate(*args, include_original=False, smoothing_s=.02)
+    assert logs[0]["fallback"] == "no_ik_track" and not logs[0]["names"]
+    np.testing.assert_array_equal(out, bad)
+    json.dumps(logs, allow_nan=False)
+
+
+@pytest.mark.parametrize("bounds", [(0, 21), (42, 77), (92, 120)])
+def test_smoothing_fixed_seams_and_time_units(g1, bounds):
+    truth, _ = swing(g1)
+    m = known(g1, truth, 60)
+    a, b = bounds
+    s = slice(max(0, a-1), min(len(truth), b+2))
+    arm = _Arms(kin.load_model(g1.model_path), m, m.motion, ["left_arm"], s)
+    chosen = truth[s].copy()
+    chosen[a-s.start:b-s.start+1, 24] += .007
+    out = _smooth(arm, truth, chosen, s, a, b, .020)
+    # A dense, full-length reference includes fixed second neighbours at both edges when present.
+    y = truth[:, arm.cols].copy()
+    y[s] = chosen[:, arm.cols]
+    d = np.diff(np.eye(len(y)), n=2, axis=0)*60**2
+    k = slice(a, b+1)
+    df = .020**4*d[:, k].T @ d
+    y[k] -= np.linalg.solve(np.eye(b-a+1) + df[:, k], df @ y)
+    np.testing.assert_allclose(out[:, arm.cols], y[s], rtol=0., atol=1.e-12)
+    np.testing.assert_array_equal(out[:, :22], truth[s, :22])
+    np.testing.assert_array_equal(out[:, 29:], truth[s, 29:])
+    # Extremely bad inputs exercise the bound and rate projections, including the two seams.
+    chosen[a-s.start:b-s.start+1, 22] = 12.*np.sign(np.sin(2.*np.arange(b-a+1)))
+    out = _smooth(arm, truth, chosen, s, a, b, .002)
+    x = out[:, arm.cols]
+    assert np.all((x >= arm.lo-1.e-9) & (x <= arm.hi+1.e-9))
+    assert np.all(np.abs(np.diff(x, axis=0))*60. <= arm.vmax+1.e-8)
+
+
+def test_smoothed_ik_survives_the_original_acceleration_check(g1):
+    truth, _ = swing(g1, fps=120)
+    t = np.arange(len(truth))/120.
+    truth[:, 23:29] += np.column_stack([.13*np.sin(3*t), .22*np.sin(2*t), -.15*np.sin(5*t), .20*np.sin(5*t),
+                                      .20*np.sin(3*t), .17*np.sin(3*t)])
+    bad = truth.copy()
+    bad[:, [22, 24]] += np.interp(t, [.8, .9, 1.1, 1.2], [0., 2.1, 2.1, 0.])[:, None]
+    target = known(g1, truth, 120)
+    xyz = target.xyz.copy()
+    xyz[:, 20] += .0007*np.random.default_rng(4).normal(size=(len(t), 3))
+    target = replace(target, xyz=xyz)
+    events = inspect(target.motion, g1, bad)
+    args = g1, target, target.motion, bad
+    raw, before = alternate(*args, events, include_original=False)
+    out, logs = alternate(*args, events, include_original=False, smoothing_s=.020)
+    assert logs[0]["smoothed"] and logs[0]["objective"] < before[0]["objective"]
+    assert logs[0]["route_objective"] == before[0]["objective"]
+    json.dumps(logs, allow_nan=False)
+    old, trials = propose(*args, raw, events, COSTS["axis"], max_iter=0)
+    assert "peak_acc" in trials[0]["attempts"][0]["reasons"]
+    np.testing.assert_array_equal(old, bad)
+    result, trials = propose(*args, out, events, COSTS["axis"], max_iter=0)
+    assert trials[0]["selected"] == "alternate"
+    assert np.max(np.abs(result-truth)) < .2
+    np.testing.assert_array_equal(out[:, :22], bad[:, :22])
+    np.testing.assert_array_equal(out[:, 29:], bad[:, 29:])
