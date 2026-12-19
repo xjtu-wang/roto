@@ -6,6 +6,8 @@ import numpy as np
 from .. import collision, kin, ocp
 from ..quality.evidence import Evidence, Policy, derivative, smooth, unit
 from ..quality.verify import CHAINS, angle
+from .crossing import Crossing
+from .excursion import HingeTravel
 from .guard import ENDS, LIMBS, confidence
 from .local import source_chain
 from .salience import Prominence
@@ -35,6 +37,10 @@ class MotionCost:
     height: float = 0.           # additional world-Z precision on the same anatomical base
     rate: float = 0.             # smooth hinge-rate cost relative to instantaneous source activity
     prominence: float = 0.       # one-sided deficit on spatial changes at source event frames
+    arc: float = 0.              # hinge travel in several time windows relative to the moving source
+    reserve: float = 0.          # soft interior preference within three degrees of a hinge bound
+    crossing: float = 0.         # front-to-back order and proximity at matched forearm fractions
+    topology: float = 0.         # projected segment intersection on confident source frames
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -99,6 +105,10 @@ class MotionSolver(SoftSolver):
     def __init__(self, robot, mapping, cost, *, human, seed=None, max_iter=20):
         super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
         self.temporal = temporal_weights(human, self.lam, cost.adaptive) if cost.adaptive else None
+        self.arc = HingeTravel(human, cost.arc) if cost.arc else None
+        if cost.reserve:
+            pad = np.minimum(np.deg2rad(3.), .20*(self.hinge_hi-self.hinge_lo))
+            self.interior = self.hinge_lo+pad, self.hinge_hi-pad
         if cost.rate and self.T > 1:
             self.rates = reference_rates(human)
             self.vel_jac = self.fps * np.eye(self.nv)[6:]
@@ -129,6 +139,7 @@ class MotionSolver(SoftSolver):
             self.prior = seed[:, 7:].copy()
             self.trust = confidence(robot, mapping, human, seed, bend=cost.bend)
         evidence = Evidence(human, robot, Policy())
+        self.crossing = Crossing(self.model, evidence, cost.crossing, topology=cost.topology)
         self.prominence = Prominence(robot, self.model, evidence, mapping, cost.prominence) if cost.prominence else None
         self.trajectory = np.empty((self.T, 12))
         self.jac = np.empty((self.T, 12, self.nv))
@@ -156,6 +167,7 @@ class MotionSolver(SoftSolver):
 
     def frame(self, t, qt, with_jac, coll_cutoff=collision.DISTMAX):
         fr = super().frame(t, qt, with_jac, coll_cutoff)
+        self.crossing.apply(t, self.data, fr, with_jac)
         if self.prominence is not None:
             self.prominence.observe(t, self.data, fr.bj if with_jac else None)
         self.trajectory[t] = self.data.xpos[self.end_bodies].ravel()
@@ -192,6 +204,12 @@ class MotionSolver(SoftSolver):
             if with_jac:
                 fr.g[6:] += lam * e[:, 0]
                 fr.H[self.hinge_dof, self.hinge_dof] += lam + slope * e[:, 0]**2
+        if cost.reserve:
+            e = qt[7:] - np.clip(qt[7:], *self.interior)
+            fr.point += .5*cost.reserve*float(e @ e)
+            if with_jac:
+                fr.g[6:] += cost.reserve*e
+                fr.H[self.hinge_dof, self.hinge_dof] += cost.reserve*(e != 0.)
         w = self.motion_cost.direction
         if w:
             arm = self.data.xpos[self.arm_bodies]
@@ -218,6 +236,13 @@ class MotionSolver(SoftSolver):
         stages, c, terms = super()._pass(q, with_jac, delta, coll_cutoff)
         if self.prominence is not None:
             terms.point += self.prominence.apply(stages if with_jac else None)
+        if self.arc is not None:
+            cost, grad, diag = self.arc.evaluate(q[:, 7:], with_jac)
+            terms.smooth += cost
+            if with_jac:
+                for i in np.flatnonzero(np.any(diag, axis=1)):
+                    stages[i].g[6:] += grad[i]
+                    stages[i].H[self.hinge_dof, self.hinge_dof] += diag[i]
         if self.temporal is not None:
             terms.smooth += .5 * np.sum((self.temporal-self.lam) * c**2)
         if self.motion_cost.rate and self.T > 1:
@@ -278,6 +303,13 @@ COSTS["pace"] = replace(COSTS["match"], rate=.12)
 COSTS["damped"] = replace(COSTS["match"], rate=.36)
 COSTS["peaks"] = replace(COSTS["damped"], prominence=4500.)
 COSTS["peaks2"] = replace(COSTS["damped"], prominence=15000.)
+COSTS["arc"] = replace(COSTS["damped"], arc=10.)
+COSTS["arc2"] = replace(COSTS["damped"], arc=36.)
+COSTS["reserve"] = replace(COSTS["damped"], reserve=160.)
+COSTS["order"] = replace(COSTS["damped"], crossing=6000.)
+COSTS["overlap"] = replace(COSTS["damped"], topology=12000.)
+COSTS["relation"] = replace(COSTS["damped"], crossing=6000., topology=12000.)
+COSTS["relation2"] = replace(COSTS["damped"], crossing=6000., topology=48000.)
 
 
 def ablations(cost):
@@ -313,6 +345,14 @@ def ablations(cost):
         variants.update(rate=replace(cost, rate=0.))
     if cost.prominence:
         variants.update(prominence=replace(cost, prominence=0.))
+    if cost.arc:
+        variants.update(arc=replace(cost, arc=0.))
+    if cost.reserve:
+        variants.update(reserve=replace(cost, reserve=0.))
+    if cost.crossing:
+        variants.update(crossing=replace(cost, crossing=0.))
+    if cost.topology:
+        variants.update(topology=replace(cost, topology=0.))
     return variants
 
 

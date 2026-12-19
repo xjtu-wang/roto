@@ -11,7 +11,7 @@ from roto.scale.targets import construct
 
 
 @pytest.mark.parametrize("mode", ["motion", "body", "body-no-body", "axis", "prior", "guard", "height", "vertical",
-                                  "rate"])
+                                  "rate", "arc", "reserve"])
 def test_motion_derivative(tmp_path, mode):
     bvh = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
     r = load_robot("unitree_g1")
@@ -25,6 +25,8 @@ def test_motion_derivative(tmp_path, mode):
     q[:, 22] = np.linspace(.25, .35, len(q))
     if settings.rate:
         q[:, 22] += .25*np.sin(np.arange(len(q)))
+    if settings.reserve:
+        q[:, 23] = b.hinge_hi[16]-.025
     seed = q.copy()
     seed[:, 22] += .5
     a = MotionSolver(r, target, settings, human=m, seed=seed)
@@ -34,7 +36,7 @@ def test_motion_derivative(tmp_path, mode):
         np.testing.assert_array_equal(a.trust[:, 12:15], 0.)
     rng = np.random.default_rng(4)
     dq = rng.normal(size=(len(q), a.nv))
-    left, _, terms = a.assemble(q, .1)
+    left, c, terms = a.assemble(q, .1)
     right, _, base = b.assemble(q, .1)
     assert terms.f > base.f
 
@@ -50,6 +52,10 @@ def test_motion_derivative(tmp_path, mode):
         return a.evaluate(pose).f - b.evaluate(pose).f
 
     predicted = directional(left) - directional(right)
+    if a.temporal is not None:
+        # HPIPM assembles the hinge second differences separately from each frame's linear term.
+        delta = (a.temporal-a.lam)[1:-1, 6:]
+        predicted += np.sum(delta*c[1:-1, 6:]*np.diff(dq[:, 6:], n=2, axis=0))
     np.testing.assert_allclose((extra(1e-6) - extra(-1e-6)) / 2e-6, predicted, rtol=1e-6, atol=1e-6)
 
 
@@ -117,3 +123,24 @@ def test_velocity_cost_and_activity_frame_invariance():
     b = reference_rates(known(r, x).motion)
     np.testing.assert_allclose(a, b, atol=1e-9)
     assert np.all(a[:, 15] > a[:, 22])
+
+
+def test_hinge_travel_on_two_pulses_and_matched_motion():
+    from roto.scale.counterfactual import known
+    from roto.scale.excursion import HingeTravel
+    r = load_robot("unitree_g1")
+    t = np.arange(181)/60.
+    q = np.tile(r.bind_qpos, (len(t), 1))
+    q[:, 22:25] = [-1.05, 1.85, -1.05]
+    prior = HingeTravel(known(r, q, 60.).motion, 20.)
+    q[:, [22, 24]] += 1.05*(np.clip((t-.25)/.21, 0, 1)+np.clip((t-1.1)/.21, 0, 1))[:, None]
+    x = q[:, 7:]
+    ref = HingeTravel(known(r, q, 60.).motion, 20.)
+    assert ref.evaluate(x, False)[0] < 1.e-12
+    value, g, h = prior.evaluate(x, True)
+    assert value > 1. and h.min() >= 0.
+    v = np.random.default_rng(34).normal(size=x.shape)
+    small = 1.e-7
+    left, right = (prior.evaluate(x+d*small*v, True) for d in (-1, 1))
+    np.testing.assert_allclose((right[0]-left[0])/(2*small), (g*v).sum(), rtol=1.e-5)
+    assert np.sum(v*(right[1]-left[1]))/(2*small) <= np.sum(h*v*v)+1.e-4
