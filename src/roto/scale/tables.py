@@ -296,12 +296,23 @@ def csv_file(path, rows):
         writer.writerows(rows)
 
 
-def subsets(records):
+def subsets(records, cohorts=None):
+    """An optional independent partition is specified before solving, keyed by complete recording ID."""
     by = defaultdict(list)
+    datasets = {r["dataset"] for r in records}
+    if cohorts is not None and (not isinstance(cohorts, dict)
+                                or set(cohorts) != {r["id"] for r in records}
+                                or not all(isinstance(g, str) and g.strip() for g in cohorts.values())):
+        raise ValueError("cohort labels must cover exactly the compared recordings")
     for i, r in enumerate(records):
         by["all"].append(i)
-        for k in ("dataset", "group"):
-            by[r[k]].append(i)
+        by[r["dataset"]].append(i)
+        group = r["group"]
+        if group == "all" or group in datasets or group.startswith("cohort/"):
+            group = "group/"+group
+        by[group].append(i)
+        if cohorts is not None:
+            by["cohort/"+cohorts[r["id"]]].append(i)
     return by
 
 
@@ -317,7 +328,8 @@ def components(root, batch, sets):
 def tabulate(args):
     batch = records(args)
     methods = pairs(args.methods, args.scales)
-    sets = subsets(batch)
+    cohorts = load(args.cohorts) if getattr(args, "cohorts", None) else None
+    sets = subsets(batch, cohorts)
     rows, tables, stages, windows, contacts, events = {}, {}, [], [], [], []
     phases, crossings, headroom, bends, knees, turns, planes = [], [], [], [], [], [], defaultdict(dict)
     for scale, method in methods:
@@ -372,6 +384,8 @@ def tabulate(args):
     result = dict(version=versions(robot()), manifest_hash=file_hash(args.manifest), split=args.split,
                   bootstrap=args.iterations, samples=len(batch), summary=tables, paired=comparisons,
                   components=components(args.out, batch, sets), recordings=rows)
+    if cohorts is not None:
+        result.update(cohorts=cohorts, cohorts_sha256=file_hash(args.cohorts))
     dest = args.dest
     dest.mkdir(parents=True, exist_ok=False)
     dump(dest / "summary.json", result)
@@ -400,6 +414,7 @@ def main():
     p.add_argument("--review", default="review")
     p.add_argument("--label", default="audit")
     p.add_argument("--iterations", type=int, default=10000)
+    p.add_argument("--cohorts", type=Path, help="optional JSON mapping from each compared clip ID to one cohort")
     p.add_argument("--dest", type=Path, required=True)
     args = p.parse_args()
     if args.dest.exists() or args.iterations < 0 or not args.label.isidentifier() or not args.review.isidentifier():

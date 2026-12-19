@@ -17,7 +17,7 @@ from roto.quality.files import dump, load
 from roto.quality.source import file_hash, read
 from roto.retarget.clip import versions
 from roto.retarget.problem import REPO_ROOT
-from roto.scale import decision, matched, pipeline, reference, study
+from roto.scale import decision, masked, matched, pipeline, reference, study, tables
 from roto.scale.motion import COSTS
 
 
@@ -68,8 +68,12 @@ def freeze(args):
         raise RuntimeError("use a clean source revision for the recorded split")
     assets = pipeline.verify_sources(args, rows)
     files = [p for p in (REPO_ROOT/"src"/"roto").rglob("*.py")]
-    files += [Path(__file__).resolve(), *(REPO_ROOT/"scripts"/p for p in ("scale_sample.py", "quality_freeze.py"))]
+    files += [Path(__file__).resolve(), *(REPO_ROOT/"scripts"/p for p in (
+        "scale_sample.py", "quality_sample.py", "quality_freeze.py", "scale_replacements.py"))]
     source_hashes = {str(f.relative_to(REPO_ROOT)): file_hash(f) for f in sorted(files)}
+    if args.cohorts:
+        cohorts = load(args.cohorts)
+        tables.subsets(rows, cohorts)
     tag = pipeline.PROFILE
     comparisons = source_only(args, rows)
     threshold = .012
@@ -86,6 +90,9 @@ def freeze(args):
                   controls=pipeline.CONTROLS, max_iterations=30, extra_iterations=16,
                   regular=asdict(pipeline.REGULAR), dense=asdict(pipeline.DENSE), selection=decision.SCALES,
                   pairing="team/hierarchy", slack_mm=matched.SLACK_MM, bootstrap_seed=197703, iterations=10000)
+    if args.cohorts:
+        report.update(cohorts=cohorts, cohorts_sha256=file_hash(args.cohorts))
+    report.update(masked_order_sha256=study.fingerprint(masked.ordering(rows)), masked_seed=197703)
     if versions(study.robot()) != provenance:
         raise RuntimeError("implementation changed during source verification")
     dump(args.out, report)
@@ -101,6 +108,7 @@ def main():
     p.add_argument("--history", nargs="+", required=True, type=Path)
     p.add_argument("--rig", type=Path)
     p.add_argument("--smplx", type=Path)
+    p.add_argument("--cohorts", type=Path, help="optional JSON mapping from each ID to a prespecified group")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--extra", nargs="+", default=["position", pipeline.PROFILE+"-no-soft"], choices=COSTS)
     p.set_defaults(ids=None)
