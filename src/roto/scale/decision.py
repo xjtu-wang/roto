@@ -26,6 +26,8 @@ SCALES = {
     "touch95": (40., .7), "touchMax": (70., .3), "peakErrMean": (.12, .8),
     "phase95": (40., .4), "speedPhase95": (25., .4), "quiet": (.12, .5), "jerk": (650., .45),
     "worstLocal": (1.5, 1.), "jointA": (400., .3),
+    "curve95": (25., .4), "top95": (30., .2), "flank95": (30., .2),
+    "near1": (.25, .30), "nearLongest1": (1., .25),
 }
 PROTECTED = ("slip", "float", "slide_direction", "order", "cross_lost", "touch", "peak")
 HARD = ("ground", "self", "velocity", "limit", "tendon")
@@ -34,7 +36,7 @@ HARD = ("ground", "self", "velocity", "limit", "tendon")
 def loss(row):
     """Pseudo-Huber gives progressively less benefit near zero. No endpoint distance changes eligibility."""
     parts = {key: weight * (math.hypot(1., row[key] / scale) - 1.) for key, (scale, weight) in SCALES.items()
-             if row[key] is not None}
+             if row.get(key) is not None}
     parts.update(review=.6*row["local"] + .45*row["detour"] + .18*row["excess"] + .45*row["world"]
                  + .25*row["longArcs"],
                  defects=.5*sum(row["issues"].get(k, 0) for k in PROTECTED)
@@ -106,6 +108,16 @@ def reasons(old, new):
             out.append("new_" + k)
     if new["speedMissing"] > old["speedMissing"]:
         out.append("missed_speed")
+    # A lost crossing or a newly inverted depth can be shorter than the coarser duration alarms.
+    if "crossings" in old:
+        if [(x["start"], x["stop"], x["sign"]) for x in old["crossings"]] != [
+                (x["start"], x["stop"], x["sign"]) for x in new["crossings"]]:
+            raise ValueError("inconsistent crossing windows")
+        for a, b in zip(old["crossings"], new["crossings"]):
+            if (b["wrong"] > a["wrong"] or b["added"] > a["added"]+1
+                    or b["ordered_kept"] < a["ordered_kept"]-1 or b["strong_kept"] < a["strong_kept"]-1):
+                out.append("crossing_regression")
+                break
     if new["passed"] < old["passed"]:
         out.append("lost_pass")
     if new["local"] > old["local"] or new["world"] > old["world"] or new["suspects"] > old["suspects"]:
@@ -118,7 +130,8 @@ def reasons(old, new):
         out.append("no_target_reduction")
     for k, slack in (("base95", 4.), ("chestDeg95", 2.), ("wristDeg95", 4.), ("upper95", 5.),
                      ("forearm95", 5.), ("float95", 2.), ("touchMax", 6.), ("leg95", 4.),
-                     ("planted95", 3.), ("slide95", 4.), ("quiet", .012), ("jerk", 35.)):
+                     ("planted95", 3.), ("slide95", 4.), ("quiet", .012), ("jerk", 35.),
+                     ("top95", 5.), ("flank95", 5.), ("curve95", 3.)):
         if old[k] is not None and (new[k] is None or new[k] > 1.15 * old[k] + slack):
             out.append(k)
     return out
@@ -146,7 +159,7 @@ def decide(record, scale, args):
     def summary(name):
         row, _, audit = read_record(args.out, record, scale, name, args.review, args.label)
         review = load(folder / args.review / (name+".json"))
-        row.update(evidence=evidence(review, audit), source=review["source_hash"],
+        row.update(evidence=evidence(review, audit), source=review["source_hash"], crossings=audit["crossings"],
                    audit_hash=file_hash(folder / args.label / (name+".json")))
         return row
     base = summary(args.initial)

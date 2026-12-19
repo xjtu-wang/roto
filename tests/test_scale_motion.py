@@ -144,3 +144,15 @@ def test_hinge_travel_on_two_pulses_and_matched_motion():
     left, right = (prior.evaluate(x+d*small*v, True) for d in (-1, 1))
     np.testing.assert_allclose((right[0]-left[0])/(2*small), (g*v).sum(), rtol=1.e-5)
     assert np.sum(v*(right[1]-left[1]))/(2*small) <= np.sum(h*v*v)+1.e-4
+
+
+def test_cross_scale_arm_initialization_preserves_legs_waist_and_root():
+    from roto.scale.improve import arm_start
+    rng = np.random.default_rng(101)
+    q, p = rng.normal(size=(2, 9, 36))
+    y = arm_start(q, p)
+    assert not np.shares_memory(y, q) and not np.shares_memory(y, p)
+    np.testing.assert_array_equal(y[:, :22], q[:, :22])
+    np.testing.assert_array_equal(y[:, 22:], p[:, 22:])
+    with pytest.raises(ValueError):
+        arm_start(q[:-1], p)

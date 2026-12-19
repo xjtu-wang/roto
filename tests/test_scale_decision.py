@@ -75,3 +75,12 @@ def test_better_wrist_alone_cannot_claim_a_branch_repair():
     assert "no_target_reduction" in reasons(original, other)
     assert choose(original, [other])[0] == original["method"]
     assert choose(original, [dict(other, worstLocal=1.8)])[0] == other["method"]
+
+
+def test_preserve_crossing_at_same_event():
+    x = dict(start=14, stop=34, sign=1, ordered_kept=10, added=0, wrong=0, strong_kept=8)
+    before = trial(crossings=[x])
+    for after in (dict(x, added=2), dict(x, wrong=1), dict(x, strong_kept=6), dict(x, ordered_kept=8)):
+        assert "crossing_regression" in reasons(before, trial(crossings=[after]))
+    with pytest.raises(ValueError):
+        reasons(before, trial(crossings=[]))
