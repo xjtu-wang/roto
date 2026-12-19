@@ -45,9 +45,18 @@ class Motion:
     def time(self):
         return np.arange(len(self.joints)) / self.source.fps
 
+    @property
+    def source_time(self):
+        """Absolute original timestamps, also when the source cadence is nonuniform."""
+        if "timestamps_s" in self.meta:
+            from ..inputs.geometry import timestamps
+
+            return timestamps(self.meta["timestamps_s"], self.source.fps)[1]
+        return self.source_frame / self.meta["raw_fps"]
+
     def save(self, path):
         write_npz(path, meta=json.dumps(self.meta), joints=self.joints, frames=self.frames, time=self.time,
-                  source_frame=self.source_frame, source_time=self.source_frame / self.meta["raw_fps"],
+                  source_frame=self.source_frame, source_time=self.source_time,
                   targets=self.source.targets, normals=self.source.normal_targets,
                   toe=self.source.toe, heel=self.source.heel, fps=self.source.fps,
                   joint_names=JOINTS, parents=PARENTS)
@@ -58,13 +67,22 @@ class Motion:
             s = Source(float(z["fps"]), z["targets"], z["normals"], z["toe"], z["heel"])
             m = cls(s, z["joints"], z["frames"], z["source_frame"], json.loads(str(z["meta"])))
             meta = m.meta
-            raw = _samples(meta["stop"] - meta["start"], meta["raw_fps"], meta["scale"],
-                           meta.get("realtime_fps")) + meta["start"]
+            if "timestamps_s" in meta:
+                from ..inputs.geometry import timestamps
+
+                if len(meta["timestamps_s"]) != meta["stop"] - meta["start"]:
+                    raise ValueError("source clock length mismatch")
+                raw, original_time = timestamps(meta["timestamps_s"], s.fps)
+                raw += meta["start"]
+            else:
+                raw = _samples(meta["stop"] - meta["start"], meta["raw_fps"], meta["scale"],
+                               meta.get("realtime_fps")) + meta["start"]
+                original_time = raw / meta["raw_fps"]
             if s.fps != meta.get("realtime_fps", FPS):
                 raise ValueError("invalid playback clock")
             if (not np.array_equal(z["time"], m.time) or not np.array_equal(z["joint_names"], JOINTS)
                     or not np.array_equal(z["parents"], PARENTS) or not np.array_equal(z["source_frame"], raw)
-                    or not np.array_equal(z["source_time"], raw / meta["raw_fps"])):
+                    or not np.array_equal(z["source_time"], original_time)):
                 raise ValueError("source clock or skeleton mismatch")
             if (m.joints.shape != (len(raw), len(JOINTS), 3) or m.frames.shape != (*m.joints.shape, 3)
                     or s.targets.ndim != 3 or s.targets.shape[0] != len(raw) or s.targets.shape[2] != 3
@@ -76,7 +94,8 @@ class Motion:
 
 
 def file_hash(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    with Path(path).open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _fk(r, pos, parents):
@@ -216,7 +235,10 @@ def _lafan_axes():
 
 def _segments(p, r, tau, meta, robot):
     """Attach the G1 bind surface to the source bones. Keep all slot offsets fixed across candidates and time."""
-    relative = r @ (_lafan_axes().transpose(0, 2, 1) if meta["binding"] == "lafan-segments" else AXES.T)
+    if meta["binding"] == "world-segments":
+        relative = r
+    else:
+        relative = r @ (_lafan_axes().transpose(0, 2, 1) if meta["binding"] == "lafan-segments" else AXES.T)
     m = kin.load_model(robot.model_path)
     d = mujoco.MjData(m)
     kin.forward(m, d, robot.bind_qpos)
@@ -273,12 +295,16 @@ def read(record, folder, robot: Robot, *, rig=None, smplx=None, realtime_fps=Non
     path = Path(folder) / record["path"]
     if file_hash(path) != record["sha256"]:
         raise ValueError("recording digest mismatch")
-    if record["dataset"] not in {"boneseed", "amass", "lafan"}:
-        raise ValueError("unsupported source")
-    if record["dataset"] == "amass":
+    if record["dataset"] in {"custom", "motion"}:
+        from ..inputs.reader import read_adapter
+
+        motion = read_adapter(record, folder, robot, realtime_fps)
+    elif record["dataset"] == "amass":
         motion = _amass(path, record, robot, smplx, realtime_fps)
-    else:
+    elif record["dataset"] in {"boneseed", "lafan"}:
         motion = _bvh(path, record, robot, rig, realtime_fps)
+    else:
+        raise ValueError("unsupported source")
     motion.meta.update(record=record)
     if len(motion.source.targets) != len(motion.joints) or not np.isfinite(motion.joints).all():
         raise ValueError("invalid or mismatched human FK")

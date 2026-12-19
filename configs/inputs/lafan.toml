@@ -1,0 +1,32 @@
+# Original LAFAN1 calibration. Change only the right-hand names for a renamed skeleton.
+version = 1
+format = "bvh"
+units = "cm"
+axes = ["+Z", "+X", "+Y"] # forward, left, up
+binding = "lafan"
+translation = "replace"
+fps = 30
+
+[joints]
+pelvis = "Hips"
+L_hip = "LeftUpLeg"
+R_hip = "RightUpLeg"
+spine1 = "Spine"
+L_knee = "LeftLeg"
+R_knee = "RightLeg"
+spine2 = "Spine1"
+L_ankle = "LeftFoot"
+R_ankle = "RightFoot"
+chest = "Spine2"
+L_toe = "LeftToe"
+R_toe = "RightToe"
+neck = "Neck"
+L_collar = "LeftShoulder"
+R_collar = "RightShoulder"
+head = "Head"
+L_shoulder = "LeftArm"
+R_shoulder = "RightArm"
+L_elbow = "LeftForeArm"
+R_elbow = "RightForeArm"
+L_wrist = "LeftHand"
+R_wrist = "RightHand"

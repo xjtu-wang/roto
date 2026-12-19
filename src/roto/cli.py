@@ -19,8 +19,12 @@ def arguments(argv):
   roto walk.bvh --dataset lafan --out out/walk
   roto clip.npz --dataset amass --smplx models/smplx --out out/clip
   roto uniform.bvh --dataset boneseed --rig models/soma_rig.npz --out out/uniform
+  roto clip.npz --dataset motion --out out/motion
+  roto clip.bvh --config capture.toml --out out/custom
   roto manifest.json --split test --workers 4 --out out/batch
 
+Use 'roto inspect FILE' to see source fields and 'roto check FILE --config CONFIG' to validate before solving.
+Use 'roto manifest DIR --config CONFIG --output manifest.json' to index a directory.
 Use 'roto prepare --help' to build the BONES-SEED rig.
 Read robot/index.json under --out for the screened and pending trajectories.""")
     parser.add_argument("--version", action="version", version=f"roto {VERSION} (R3 + {DEFAULT})")
@@ -58,9 +62,17 @@ def main(argv=None):
     if argv[:1] == ["prepare"]:
         return prepare(argv[1:])
 
-    from .g1.retarget import execute
+    from .inputs import commands
 
+    utilities = {"inspect": commands.inspect, "check": commands.check, "manifest": commands.manifest}
+    if argv and argv[0] in utilities:
+        try:
+            return utilities[argv[0]](argv[1:])
+        except commands.INPUT_ERRORS as exc:
+            raise SystemExit(f"roto: {exc}") from exc
     try:
+        from .g1.retarget import execute
+
         args, records = arguments(argv)
         final = execute(args, records)[DEFAULT+"_full"]
     except (OSError, ValueError) as exc:

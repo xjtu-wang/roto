@@ -36,18 +36,27 @@ def write_once(path, value):
         raise FileExistsError(f"changed settings at {path}, use a different output directory")
 
 
-def add_inputs(p):
+DATASETS = ("boneseed", "lafan", "amass", "motion")
+SPLITS = ("dev", "test", "probe", "blind")
+
+
+def add_inputs(p, *, check=False):
     """Use the same source arguments for the release command and historical studies."""
-    p.add_argument("source", type=Path, help="one BVH, SMPL-X stageii NPZ, or a recording manifest JSON")
-    p.add_argument("--out", type=Path, required=True, help="new run directory or an identical run to resume")
-    p.add_argument("--dataset", choices=("boneseed", "lafan", "amass"), help="for a single recording")
-    p.add_argument("--start", type=int, default=0, help="first original frame for a single LAFAN or AMASS clip")
+    p.add_argument("source", type=Path, help="one BVH, motion NPZ or a recording manifest JSON")
+    if check:
+        p.set_defaults(out=Path.cwd(), workers=1)
+    else:
+        p.add_argument("--out", type=Path, required=True, help="new run directory or an identical run to resume")
+        p.add_argument("--workers", type=int, default=1, help="parallel recordings (default 1)")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--dataset", choices=DATASETS, help="for a single recording")
+    group.add_argument("--config", type=Path, help="versioned TOML or JSON input adapter for a clip or manifest")
+    p.add_argument("--start", type=int, default=0, help="first original frame, except native BONES-SEED")
     p.add_argument("--count", type=int, help="number of original frames")
-    p.add_argument("--split", choices=("dev", "test", "probe", "blind"), help="select a manifest split")
+    p.add_argument("--split", choices=SPLITS, help="select a manifest split")
     p.add_argument("--ids", nargs="+", help="restrict a manifest split by recording ID")
     p.add_argument("--rig", type=Path, help="matching SOMA-X rig for BONES-SEED")
     p.add_argument("--smplx", type=Path, help="AMASS SMPL-X model directory")
-    p.add_argument("--workers", type=int, default=1, help="parallel recordings (default 1)")
 
 
 def parse_inputs(p, argv):
@@ -56,26 +65,32 @@ def parse_inputs(p, argv):
         p.error(f"input file not found: {args.source}")
     if args.workers < 1:
         p.error("--workers must be positive")
+    if args.config and not args.config.is_file():
+        p.error(f"input config not found: {args.config}")
     if args.source.suffix.lower() == ".json":
         if args.dataset or not args.split or args.start or args.count is not None:
             p.error("use --split and optional --ids with a manifest")
         args.manifest = args.source
         rows = study.records(args)
     else:
-        if not args.dataset or args.split or args.ids:
-            p.error("use --dataset with one input file")
+        if not (args.dataset or args.config) or args.split or args.ids:
+            p.error("use --dataset or --config with one input file")
+        if args.config:
+            args.dataset = "custom"
         if args.start < 0 or (args.count is not None and args.count < 1):
             p.error("invalid frame range")
         if args.dataset == "boneseed" and (args.start or args.count is not None):
             p.error("the native SOMA loader reads whole BVH clips")
-        expected = ".npz" if args.dataset == "amass" else ".bvh"
-        if args.source.suffix.lower() != expected:
+        expected = ".npz" if args.dataset in ("amass", "motion") else ".bvh"
+        if args.dataset != "custom" and args.source.suffix.lower() != expected:
             p.error(f"{args.dataset} expects {expected}")
         args.split = "dev"
         args.manifest = args.out / "source.json"
         rows = [dict(id="clip", dataset=args.dataset, action=args.source.stem, group="single", split=args.split,
                      path=os.path.relpath(args.source.resolve(), args.out.resolve()), scene="flat",
                      sha256=file_hash(args.source), start=args.start, count=args.count)]
+        if args.config:
+            rows[0]["config"] = os.path.relpath(args.config.resolve(), args.out.resolve())
     if any(r["dataset"] == "boneseed" for r in rows) and not (args.rig and args.rig.is_file()):
         p.error("provide the rig matching this BONES-SEED release with --rig")
     if any(r["dataset"] == "amass" for r in rows) and not (args.smplx and args.smplx.is_dir()):
@@ -99,11 +114,15 @@ def arguments(argv=None):
 
 def verify_sources(args, rows):
     """Check both the raw recordings and the exact model bytes on resume, before a cached pose is used."""
-    models = {}
+    models, adapters, hashes = {}, {}, {}
     for r in rows:
         path = (args.manifest.parent / r["path"]).resolve()
         if file_hash(path) != r["sha256"]:
             raise ValueError(f"recording changed: {r['id']}")
+        if r["dataset"] in ("motion", "custom"):
+            from ..inputs.config import resolve
+
+            adapters[r["id"]] = resolve(r, args.manifest.parent, hashes=hashes).fingerprint
         if r["dataset"] == "amass":
             with np.load(path, allow_pickle=False) as archive:
                 gender = str(archive["gender"]).upper()
@@ -111,7 +130,10 @@ def verify_sources(args, rows):
                 raise ValueError("unknown SMPL-X model")
             if gender not in models:
                 models[gender] = file_hash(args.smplx/f"SMPLX_{gender}.npz")
-    return dict(models=models, rig=file_hash(args.rig) if args.rig else None)
+    assets = dict(models=models, rig=file_hash(args.rig) if args.rig else None)
+    if adapters:
+        assets["adapters"] = adapters
+    return assets
 
 
 def methods(scales, controls):

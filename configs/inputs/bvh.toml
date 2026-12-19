@@ -1,0 +1,15 @@
+# Neutral T-pose BVH, +Z forward, +X left, +Y up, no joint-axis pre-rotations.
+# Only renamed joints need entries in [joints]. Check all axes and names with your exporter.
+version = 1
+format = "bvh"
+units = "cm"
+axes = ["+Z", "+X", "+Y"]
+binding = "world"
+translation = "add"
+degrees = true
+intrinsic = true
+
+[joints]
+# pelvis = "Hips"
+# L_wrist = "LeftHand"
+# R_wrist = "RightHand"

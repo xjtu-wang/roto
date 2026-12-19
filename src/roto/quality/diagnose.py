@@ -63,9 +63,10 @@ def trace_rows(v, w, signal, key, run, label, chain):
     picks = {k: run[k] for k in run.files if k == "labels" or k.endswith("_pick")}
     pose = {m: run[m + "_initial"] for m in {"v0", label}}
     joints, human_joints = CHAINS[chain]
+    source_time = v.motion.source_time
     for t in range(key["first"], key["stop"]):
         row = dict(frame=t, source_frame=v.motion.source_frame[t], playback_s=v.t[t],
-                   source_s=v.motion.source_frame[t] / v.motion.meta["raw_fps"], human=signal["values"][0, t],
+                   source_s=source_time[t], human=signal["values"][0, t],
                    human_speed=v.traces[chain + "_source_speed"][t],
                    human_angular=v.traces[chain + "_source_angular"][t])
         for i, xyz in enumerate("xyz"):

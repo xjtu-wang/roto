@@ -1,0 +1,41 @@
+# World positions in millimetres and wxyz quaternions, in a Y-up coordinate system.
+version = 1
+format = "npz"
+units = "mm"
+axes = ["+Z", "+X", "+Y"]
+binding = "world"
+time_unit = "ms"
+
+[fields]
+positions = "xyz"
+rotations = "orientation"
+time = "t_ms"
+joint_names = "labels"
+
+[rotation]
+space = "world"
+format = "quat_wxyz"
+
+[joints]
+pelvis = "Body:Hips"
+L_hip = "Body:LeftUpLeg"
+R_hip = "Body:RightUpLeg"
+spine1 = "Body:Spine"
+L_knee = "Body:LeftLeg"
+R_knee = "Body:RightLeg"
+spine2 = "Body:Spine1"
+L_ankle = "Body:LeftFoot"
+R_ankle = "Body:RightFoot"
+chest = "Body:Spine2"
+L_toe = "Body:LeftToe"
+R_toe = "Body:RightToe"
+neck = "Body:Neck"
+L_collar = "Body:LeftShoulder"
+R_collar = "Body:RightShoulder"
+head = "Body:Head"
+L_shoulder = "Body:LeftArm"
+R_shoulder = "Body:RightArm"
+L_elbow = "Body:LeftForeArm"
+R_elbow = "Body:RightForeArm"
+L_wrist = "Body:LeftHand"
+R_wrist = "Body:RightHand"

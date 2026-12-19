@@ -29,6 +29,19 @@ uv run roto jump.bvh --dataset boneseed --rig models/soma_rig.npz --out out/jump
 
 `uv run python -m roto` 与 `uv run roto` 进入同一流程。批量清单、帧范围和续跑见[使用说明](docs/index.md)。
 
+## 接入新数据
+
+同一格式的动作共用一个 TOML 或 JSON 文件。支持 BVH、世界坐标或局部骨架 NPZ，以及带数值模型的 SMPL、SMPL-H 和 SMPL-X。可以先用自带的抬臂示例试跑，无需下载数据集。
+
+```bash
+uv run python examples/create_motion.py out/example
+uv run roto inspect out/example/capture.npz --names labels
+uv run roto check out/example/capture.npz --config configs/inputs/xyz-quaternion.toml --strict
+uv run roto out/example/capture.npz --config configs/inputs/xyz-quaternion.toml --out out/arm
+```
+
+换数据集时，从[输入模板](configs/inputs)中选一个，照[接入指南](docs/inputs.md)填写字段、坐标轴、单位和关节对应关系。`roto manifest` 可从目录生成批量清单。输入配置不改变 R3 + B40 的求解与验收。
+
 ## 看结果
 
 以 `out/walk` 为例，先看 `robot/index.csv` 或 `robot/index.json`。每段只导出一条最终轨迹。

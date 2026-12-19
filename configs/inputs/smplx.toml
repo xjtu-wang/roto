@@ -1,0 +1,13 @@
+# A numeric NPZ body model is required. Relative paths start at this config.
+version = 1
+format = "smplx"
+units = "m"
+axes = ["+X", "+Y", "+Z"]
+model = "../../models/smplx/SMPLX_{gender}.npz"
+translation_origin = "model"
+
+[fields]
+translation = "trans"
+fps = "mocap_frame_rate"
+root_orient = "root_orient"
+pose_body = "pose_body"

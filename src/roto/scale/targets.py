@@ -55,6 +55,8 @@ def bind_points(robot):
 def rotation_targets(motion, robot):
     """A proper orthonormal fit of each patch to the G1 local frames, with anatomical pelvis and chest axes."""
     rest = _lafan_axes()[0] if motion.meta["binding"] != "smplx-segments" else AXES
+    if motion.meta["binding"] == "world-segments":
+        rest = np.eye(3)  # already calibrated on input
     slots, source = robot.slots, motion.source
     result = []
     for key, name in zip(JOINT_IDS, BODIES):

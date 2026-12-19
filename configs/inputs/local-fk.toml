@@ -1,0 +1,20 @@
+# Rotations are local to the parent. Static skeleton arrays may be in the clip,
+# inline under [skeleton], or in [skeleton].file relative to this config.
+version = 1
+format = "npz"
+units = "m"
+axes = ["+X", "+Y", "+Z"]
+binding = "world"
+
+[rotation]
+format = "rotvec"
+degrees = false
+space = "local"
+
+[fields]
+rotations = "local_rotvec"
+translation = "root_xyz"
+parents = "parents"
+offsets = "offsets"
+joint_names = "joint_names"
+fps = "fps"

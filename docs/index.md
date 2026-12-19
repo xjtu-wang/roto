@@ -4,7 +4,7 @@
 
 ## 环境
 
-从 `wang` 分支或发行标签 `g1-r3-v1` 的完整检出目录运行。当前版本使用仓库内的 `assets/unitree_g1`。安装需要支持 AVX2 和 FMA 的 Linux x86_64、GCC、G++、Make、Patch 和 uv。依赖版本由 `uv.lock` 固定。首次安装编译 C++ 求解内核。
+从 `wang` 分支的完整检出目录运行。固定标签 `g1-r3-v1` 保存原始算法及三种内置数据入口。可配置接入、预检和清单生成功能请使用更新后的 `wang`。当前版本使用仓库内的 `assets/unitree_g1`。安装需要支持 AVX2 和 FMA 的 Linux x86_64、GCC、G++、Make、Patch 和 uv。依赖版本由 `uv.lock` 固定。首次安装编译 C++ 求解内核。
 
 ```bash
 uv sync --locked
@@ -15,6 +15,14 @@ uv run roto --help
 在无外网的环境中，可以把 BLASFEO 和 HPIPM 的原始压缩包放在同一目录，令环境变量 `ROTO_TARBALLS` 指向该目录的绝对路径。文件名为 `blasfeo-0.1.4.3.tar.gz` 和 `hpipm-0.1.4.tar.gz`，编译时会校验 SHA-256。Python 依赖和构建工具也需已缓存。
 
 ## 输入一条动作
+
+使用其他数据集时，先阅读[通用数据接入](inputs.md)。可直接从 `roto inspect` 查看字段和骨架，通过配置文件指定映射。下面三种命令保留原有读取方式。
+
+```{toctree}
+:hidden:
+
+inputs
+```
 
 ### LAFAN1
 
@@ -49,7 +57,7 @@ uv run --group prepare roto prepare --bones-seed data/boneseed --soma-x models/s
 
 ## 批量和续跑
 
-清单为 JSON 数组。`id` 在当前批次内唯一，`path` 相对清单所在目录，`sha256` 是原始动作文件的摘要。以下示例根据本地的 `walk.bvh` 创建一条清单记录。
+对同格式目录，可以运行 `uv run roto manifest data/lafan --dataset lafan --output out/lafan.json`，再执行 `uv run roto check out/lafan.json --split test` 预检。清单为 JSON 数组。`id` 在当前批次内唯一，`path` 相对清单所在目录，`sha256` 是原始动作文件的摘要。以下示例根据本地的 `walk.bvh` 手动创建一条清单记录。
 
 ```bash
 uv run python - <<'PY'
