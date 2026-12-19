@@ -4,7 +4,7 @@
 
 ## 从一段示例开始
 
-在 `wang` 的仓库根目录执行。示例只依赖已安装的项目，三个 NPZ 描述同一个抬臂动作。生成器、配置草稿、预检报告和清单都拒绝覆盖现有文件。
+在 `wang` 的仓库根目录执行。示例只依赖已安装的项目，一个 BVH 和三个 NPZ 描述同一个抬臂动作。生成器、配置草稿、预检报告和清单都拒绝覆盖现有文件。
 
 ```bash
 uv run python examples/create_motion.py out/example
@@ -19,11 +19,12 @@ uv run roto out/example/capture.npz --config configs/inputs/xyz-quaternion.toml 
 
 完成计算后检查 `out/arm/complete.json` 和 `out/arm/robot/index.csv`。`screened` 表示通过运动学筛查，`pending` 需要复看。预检通过不代表动作过筛。
 
-另两份示例可以这样跑。
+其余三份示例可以这样跑。
 
 ```bash
 uv run roto out/example/motion.npz --dataset motion --out out/arm-standard
 uv run roto out/example/local.npz --config configs/inputs/local-fk.toml --out out/arm-local
+uv run roto out/example/lift.bvh --config configs/inputs/bvh.toml --out out/arm-bvh
 ```
 
 ## 选模板
@@ -50,7 +51,7 @@ uv run roto out/clips.json --split test --workers 2 --out out/arm-batch
 
 真实目录可将 `--pattern` 改为 `'**/*.npz'` 或 `'**/*.bvh'`。清单按路径排序，用 `--` 连接子目录和文件名作为 ID，自动计算 SHA-256 并跳过配置中指定的骨架和模型文件。只收集同一格式的动作，目录里的其他 NPZ 需用通配符排除。若多个输入的 ID 冲突，改名或手写清单。也可对内置数据用 `--dataset lafan` 等替代 `--config`。
 
-混合批次按行指定 `dataset` 或 `config`。下面的命令处理生成器的全部三种布局。
+混合批次按行指定 `dataset` 或 `config`。下面的命令处理生成器的全部四种布局。
 
 ```bash
 uv run python - <<'PY'
@@ -61,11 +62,12 @@ from pathlib import Path
 
 dest = Path("out/mixed.json")
 records = []
-for name, template in [("motion", None), ("capture", "xyz-quaternion"), ("local", "local-fk")]:
-    path = Path("out/example") / (name + ".npz")
+for file, template in [("motion.npz", None), ("capture.npz", "xyz-quaternion"),
+                       ("local.npz", "local-fk"), ("lift.bvh", "bvh")]:
+    path = Path("out/example") / file
     with path.open("rb") as f:
         sha = hashlib.file_digest(f, "sha256").hexdigest()
-    row = dict(id=name, split="test", path=os.path.relpath(path, dest.parent), sha256=sha)
+    row = dict(id=path.stem, split="test", path=os.path.relpath(path, dest.parent), sha256=sha)
     if template:
         cfg = Path("configs/inputs") / (template + ".toml")
         row["config"] = os.path.relpath(cfg, dest.parent)

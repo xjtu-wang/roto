@@ -56,7 +56,10 @@ def test_packaged_examples_and_cropped_original_clock(example):
     a = get(example/"motion.npz")
     b = get(example/"capture.npz", CONFIG/"xyz-quaternion.toml")
     c = get(example/"local.npz", CONFIG/"local-fk.toml")
+    d = get(example/"lift.bvh", CONFIG/"bvh.toml")
     equal(a, b)
+    # BVH rows are read at the native float32 precision of the original BVH loader.
+    equal(c, d, tol=2.e-7)
     # Local-angle FK follows an arc. World position interpolation follows its chord.
     np.testing.assert_allclose(a.joints[::4], c.joints[::4], atol=1.e-14)
     assert np.max(abs(a.joints-c.joints)) < .0003

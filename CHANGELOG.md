@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- [Configurable motion input](docs/inputs.md) for BVH, numeric NPZ and SMPL-family models, with
+  `roto inspect`, `roto manifest`, `roto check` and `roto.inputs.save_motion`. Version 1 records input,
+  calibration and model hashes for replay. The default G1 algorithm remains R3 + B40.
+
 ## G1 release · g1-r3-v1
 
 - Make R3 + B40 the default for `roto` and `python -m roto`. Both interfaces run 120 Hz G1 retargeting,
