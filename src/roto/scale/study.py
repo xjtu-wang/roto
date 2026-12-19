@@ -23,6 +23,7 @@ PRESETS = {
     "moderate": Weights(3000., 6000.),
     "firm": Weights(12000., 24000.),
     "center": Weights(12000., 24000.),
+    "anchor-center": Weights(12000., 24000.),
     "quadratic": Weights(12000., 24000., floor=1.),
     "strong": Weights(40000., 80000.),
     "stance": Weights(12000., 24000., stance_xy=3200., stance_z=16000., smoothness=2.),
@@ -77,9 +78,10 @@ def run_job(root, record, scale, mode, args):
     start = time.perf_counter()
     if mode == "plain":
         sv = Solver(problem_from_source(plan.motion.source, r), SqpConfig(max_iter=args.iterations))
+    elif mode in ("center", "anchor-center"):
+        sv = CenteredSolver(r, plan, w, human=m, max_iter=args.iterations, by_anchor=mode == "anchor-center")
     else:
-        cls = CenteredSolver if mode == "center" else SoftSolver
-        sv = cls(r, plan, w, human=m, max_iter=args.iterations)
+        sv = SoftSolver(r, plan, w, human=m, max_iter=args.iterations)
     q, info = sv.refine(q0)
     seconds = time.perf_counter() - start
     stamp = dict(id=record["id"], method=mode, scale=scale, weights=asdict(w), config=info["config"],

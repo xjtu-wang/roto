@@ -9,6 +9,8 @@ from ..quality.evidence import unit
 from ..quality.verify import CHAINS, angle
 from .targets import BODIES
 
+REVIEW = ("local", "detour", "excess")
+
 
 @dataclass
 class Chain:
@@ -61,9 +63,10 @@ def robot_chain(pos, rot, part):
     return Chain.relative(pos[:, ids], rot[:, ids], pos[:, base], rot[:, base])
 
 
-def plane_angle(direction, lever, a, b, min_lever=.018):
-    dot = np.sum(direction[a] * direction[b], axis=-1)
-    reliable = np.minimum(lever[a], lever[b]) >= min_lever
+def plane_angle(direction, lever, w, min_lever=.018):
+    """An interval through a singularity supplies no evidence of a plane flip."""
+    dot = np.sum(direction[:-w] * direction[w:], axis=-1)
+    reliable = np.lib.stride_tricks.sliding_window_view(lever, w+1).min(axis=-1) >= min_lever
     return np.where(reliable, np.arccos(np.clip(dot, -1., 1.)), np.nan)
 
 
@@ -89,15 +92,20 @@ def windows(hinge, source, robot, t, *, threshold=1.35):
         human_path = h[:, :3].max(1)
         human_rad = h[:, 3:].max(1)
         quiet = (human_path < .85 * dt) & (human_rad < 2.8 * dt)
-        a, b = np.arange(len(dt)), np.arange(w, len(t))
-        plane = plane_angle(direction, lever, a, b)
-        human_plane = plane_angle(src_direction, src_lever, a, b)
+        plane = plane_angle(direction, lever, w)
+        human_plane = plane_angle(src_direction, src_lever, w)
         plane_flip = (plane > 1.65) & (human_plane < .65) & (r[:, 2] < .10)
         compensating = (second > .40) | (r[:, 1] > h[:, 1] + .025) | (top > 2.)
         # Separately mark rapid motion. A large net hinge excursion or a singular plane alone is not enough.
         rotation = (top >= threshold) & (top >= 5.5 * dt)
         quiet_tip = r[:, 2] < .9 * dt
         suspicious = quiet & quiet_tip & ((rotation & compensating) | (plane_flip & (top > .85)))
+        # A fast tip may be part of the failure. Keep this hypothesis separate from a stationary-tip branch.
+        detour = quiet & rotation & (r[:, 2] > h[:, 2] + .09) & (r[:, 2] > 1.6 * h[:, 2])
+        # Cumulative angular travel in each moving parent frame. Anatomical and G1 axes are different:
+        # excess is a lead for inspection, especially when a true source motion masks an extra rotation.
+        extra = r[:, 3:] - h[:, 3:]
+        excess = rotation & compensating & (extra.max(1) > .95) & (r[:, 2] <= h[:, 2] + .09 + .2*dt)
         for i in np.flatnonzero(rotation | suspicious):
             j, k = i+w, index[i]
             peak = i + int(speeds[i:j, k].argmax()) + 1
@@ -105,9 +113,13 @@ def windows(hinge, source, robot, t, *, threshold=1.35):
                                excursion=top[i], travel=travel[j, k]-travel[i, k], second=second[i],
                                max_speed=speeds[peak-1, k], source_path_m=human_path[i], source_rad=human_rad[i],
                                source_tip_m=h[i, 2], robot_tip_m=r[i, 2], robot_mid_m=r[i, 1],
+                               robot_rad=r[i, 3:].max(), extra_rad=extra[i].max(), extra_joint=int(extra[i].argmax()),
+                               detour=bool(detour[i]), excess=bool(excess[i]),
                                plane=plane[i], source_plane=human_plane[i], min_lever_m=lever[i:j+1].min(),
                                source_min_lever_m=src_lever[i:j+1].min(), plane_flip=bool(plane_flip[i]),
-                               reason=("local" if suspicious[i] else "active_source" if not quiet[i] else
+                               plane_valid=bool(np.isfinite(plane[i]+human_plane[i])),
+                               reason=("local" if suspicious[i] else "detour" if detour[i] else
+                                       "excess" if excess[i] else "active_source" if not quiet[i] else
                                        "moving_tip" if not quiet_tip[i] else "unconfirmed")))
     return result
 
@@ -115,7 +127,9 @@ def windows(hinge, source, robot, t, *, threshold=1.35):
 def suppress(rows, fps):
     """One representative per temporal cluster and chain, prioritizing locally corroborated windows."""
     chosen = []
-    for item in sorted(rows, key=lambda x: (x["reason"] == "local", x["excursion"], x["max_speed"]), reverse=True):
+    def priority(x):
+        return x["reason"] == "local", x["reason"] in REVIEW, x["excursion"], x["max_speed"]
+    for item in sorted(rows, key=priority, reverse=True):
         if not any(min(item["stop"], r["stop"]) - max(item["start"], r["start"]) > 0
                    or abs(r["peak"] - item["peak"]) < .1 * fps for r in chosen):
             chosen.append(item)
@@ -132,6 +146,12 @@ def inspect(motion, robot, q, *, poses=None):
         human = source_chain(motion, part)
         actual = robot_chain(pos, rot, part)
         signals = windows(q[:, np.asarray(joints)+7], human, actual, motion.time)
+        base = int(part.endswith("_arm"))
+        axes = motion.frames[:, 9 if base else 0]
+        turns = np.column_stack([angle(a[:-1], a[1:]) for a in (axes, rot[:, base])])
+        travel = np.vstack([np.zeros(2), turns.cumsum(axis=0)])
         for row in suppress(signals, motion.source.fps):
-            rows.append(dict(**row, part=part, name=m.joint(joints[row["joint"]]+1).name))
+            src, dst = travel[row["stop"]] - travel[row["start"]]
+            rows.append(dict(**row, part=part, name=m.joint(joints[row["joint"]]+1).name,
+                             source_base_turn_rad=src, robot_base_turn_rad=dst))
     return sorted(rows, key=lambda x: x["peak"])

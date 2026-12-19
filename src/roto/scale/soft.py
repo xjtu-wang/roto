@@ -7,7 +7,7 @@ from .. import collision, kin
 from ..quality.evidence import Evidence, Policy
 from ..quality.replay import sole_samples
 from ..retarget import Solver, SqpConfig, problem_from_source
-from .targets import BODIES
+from .targets import BODIES, KEYS, segment_id
 
 
 @dataclass(frozen=True)
@@ -105,11 +105,16 @@ class CenteredSolver(SoftSolver):
     The same identity applies to the Jacobian and the cross term. Keep normals, contact rows, pose
     measurements, direct joint terms, geometry and all remaining slots unchanged.
     """
-    def __init__(self, robot, mapping, weights, **kwargs):
+    def __init__(self, robot, mapping, weights, *, by_anchor=False, **kwargs):
         super().__init__(robot, mapping, weights, **kwargs)
         weights_all = np.zeros(len(self.body_names))
         weights_all[self.wmask] = self.w_slot
-        select = self.slot_bid[None] == self.end_bodies[:, None]
+        if by_anchor:
+            # One mean per anatomical endpoint. Retain relative motion between roll, pitch and yaw links.
+            ids = np.array([segment_id(b) for b in self.body_names])
+            select = ids[None] == np.asarray(KEYS)[:, None]
+        else:
+            select = self.slot_bid[None] == self.end_bodies[:, None]
         self.patch_ids = np.flatnonzero(select.any(0) & self.wmask)
         weighted = (select * weights_all)[:, self.patch_ids]
         mass = weighted.sum(1)

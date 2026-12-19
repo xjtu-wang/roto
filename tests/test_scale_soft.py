@@ -79,3 +79,27 @@ def test_centered_solver_removes_only_translation(tmp_path):
             J = J - np.average(J, axis=0, weights=w)
     np.testing.assert_allclose(np.r_[f.point-g.point, f.g-g.g, (f.H-g.H).ravel()], reductions, atol=1e-9)
     assert np.linalg.eigvalsh(g.H).min() > -1e-7
+
+
+def test_whole_anchor_invariant_but_relative_wrist_motion_visible(tmp_path):
+    from roto.scale.soft import CenteredSolver
+    from roto.scale.targets import KEYS, segment_id
+    path = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
+    r = load_robot("unitree_g1")
+    record = dict(dataset="boneseed", path=path.name, sha256=file_hash(path), id="test", scene="flat")
+    human = read(record, tmp_path, r, rig=conftest.RIG, realtime_fps=120.)
+    team = construct(human, r)["team"]
+    sv = CenteredSolver(r, team, Weights(12000., 24000.), by_anchor=True)
+    q = r.bind_qpos.copy()
+    q[2] = .78
+    q[22:25] = [.3, .45, -.4]
+    original = sv.frame(4, q, True)
+    ids = np.asarray([segment_id(b) for b in sv.body_names])
+    sv.targets = sv.targets.astype(float, copy=True)
+    for k, delta in zip(KEYS, np.random.default_rng(54).normal(size=(4, 3))):
+        sv.targets[4, ids == k] += delta
+    shifted = sv.frame(4, q, True)
+    for a in ("point", "g", "H", "normal"):
+        np.testing.assert_allclose(getattr(original, a), getattr(shifted, a), rtol=0., atol=1e-8)
+    sv.targets[4, sv.slot_bid == sv.end_bodies[0], 0] += .1
+    assert abs(sv.frame(4, q, True).point - original.point) > 1.e-4
