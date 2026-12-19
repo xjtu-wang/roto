@@ -76,10 +76,22 @@ def metrics(source, candidate, sign):
         return float(np.percentile(x, p)) if len(x) else None
     return dict(n=len(s), positive=int(hit.sum()), negative=int((~hit).sum()), retained=int((hit & seen).sum()),
                 strong=int(confident.sum()), strong_kept=int((confident & seen).sum()), added=int((~hit & seen).sum()),
+                strong_both=int((confident & (c > 5.)).sum()), reversed=int(((s < -5.) & (c > 5.)).sum()),
                 wrong=int((signed <= 0.).sum()), weak=int((signed <= 35.).sum()),
                 ordered_kept=int((hit & seen & (signed > 0.)).sum()), gap95=q(gap, 95),
                 at_source_gap50=q(gap[hit]), at_source_gap95=q(gap[hit], 95), at_source_margin50=q(c[hit]),
                 at_source_margin05=q(c[hit], 5), worst_depth=float(signed.min()))
+
+
+def coverage(source, candidate, mask):
+    """Count all projected crossings, including brief ones outside confident depth-order windows."""
+    x, y = source[:, 2], candidate[:, 2]
+    positive, seen = x > 1.e-6, y > 1.e-6
+    return dict(frames=len(x), sourceN=int(positive.sum()), retained=int((positive & seen).sum()),
+                added=int((~positive & seen).sum()), strong=int((x > 5.).sum()),
+                strong_both=int(((x > 5.) & (y > 5.)).sum()), reversed=int(((x < -5.) & (y > 5.)).sum()),
+                outside_source=int((positive & ~mask).sum()), outside_added=int((~positive & seen & ~mask).sum()),
+                outside_kept=int((positive & seen & ~mask).sum()))
 
 
 def choose_samples(rows, limit):
@@ -126,7 +138,7 @@ def run(args):
     if version["git_dirty"]:
         raise ValueError("use a clean checkout")
     model = kin.load_model(r.model_path)
-    measures, frames, checked = [], [], []
+    measures, frames, checked, full = [], [], [], []
     for record in records(args):
         name = record["id"]
         root = args.out/name
@@ -136,9 +148,10 @@ def run(args):
         m = input_motion(root)
         spans = Evidence(m, r, Policy()).order
         checked.append(dict(clip=name, windows=len(spans), source=meta["human_sha256"]))
-        if not spans:
-            continue
-        ids = np.unique(np.concatenate([np.arange(a, b+1) for a, b, _ in spans]))
+        mask = np.zeros(len(m.time), dtype=bool)
+        for a, b, _ in spans:
+            mask[a:b+1] = True
+        ids = np.arange(len(m.time))
         traces = {"source": project(m.joints[ids], human=True)}
         if args.methods:
             with np.load(root/"targets.npz", allow_pickle=False) as z:
@@ -152,6 +165,8 @@ def run(args):
                     raise ValueError("export or reference changed")
                 q, _ = read_export(raw, model, m)
                 traces[scale+"/"+mode] = project(body_poses(r, q[ids])[0], human=False)
+        for key, values in traces.items():
+            full.append(dict(clip=name, method=key, **coverage(traces["source"], values, mask)))
         for a, b, sign in spans:
             start = np.searchsorted(ids, a)
             span = slice(start, start+b-a+1)
@@ -167,8 +182,9 @@ def run(args):
         dump(args.dest/"manifest.json", make_manifest(args, selected))
     csv_file(args.dest/"windows.csv", measures)
     csv_file(args.dest/"frames.csv", frames)
+    csv_file(args.dest/"coverage.csv", full)
     dump(args.dest/"report.json", dict(version=version, manifest=file_hash(args.manifest),
-                                       recordings=checked, measures=measures))
+                                       recordings=checked, measures=measures, coverage=full))
     print(len(checked), "recordings,", sum(x["windows"] for x in checked), "windows,", len(measures), "rows")
 
 

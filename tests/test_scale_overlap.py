@@ -37,3 +37,13 @@ def test_picking_uses_each_parent_once_and_keeps_true_negatives():
     b = dict(a, clip="two", strong=0, positive=0)
     rows = [dict(a, strong=8), a, dict(b, clip="one"), b, dict(b, clip="weak", positive=4)]
     assert choose_samples(rows, 5) == [a, b]
+
+
+def test_strong_both_and_outside_counts_are_distinct():
+    from roto.scale.overlap import coverage
+    x = np.array([[0., 7., k] for k in (12., 9., -12., 1., -1.)])
+    y = np.array([[0., 5., k] for k in (9., 1., 10., -4., 0.)])
+    z = metrics(x, y, 1)
+    assert (z["strong"], z["strong_kept"], z["strong_both"], z["reversed"]) == (2, 2, 1, 1)
+    w = coverage(x, y, np.array([True, False, False, False, False]))
+    assert (w["outside_source"], w["outside_kept"], w["outside_added"]) == (2, 1, 1)

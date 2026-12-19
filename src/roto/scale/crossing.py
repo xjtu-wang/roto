@@ -40,19 +40,19 @@ class Crossing:
     The replay can independently select the closest projected points on the robot. Keeping the source
     pair fixed here avoids jumping between forearm samples during a line search. All distances are metres.
     """
-    def __init__(self, model, evidence, weight, *, topology=0.):
-        if any(not np.isfinite(w) or w < 0. for w in (weight, topology)):
+    def __init__(self, model, evidence, weight, *, topology=0., separation=0.):
+        if any(not np.isfinite(w) or w < 0. for w in (weight, topology, separation)):
             raise ValueError("crossing weight must be finite and nonnegative")
         validate_g1(model)
         # Hip pitch, shoulder roll, elbow and wrist yaw origins, in the same order as Verifier.body_points.
         self.ids = np.array([model.body(n).id for n in BODIES[2:4]+BODIES[8:14]])
         self.sample = {}
         self.topology = {}
-        if not (weight or topology) or not evidence.order:
+        if not (weight or topology or separation) or not evidence.order:
             return
         fps = evidence.motion.source.fps
         xyz = evidence.motion.joints
-        if topology:
+        if topology or separation:
             axes = chest_axes(xyz[:, 16:18], xyz[:, 1:3].mean(1))[:, :, 0]
         for a, b, sign in evidence.order:
             for t in range(a, b+1):
@@ -67,12 +67,22 @@ class Crossing:
                 high = max(.10, depth+.025)
                 allowed = max(.025, gap+.012)
                 ramp = min(1., (t-a+1)/(.06*fps), (b-t+1)/(.06*fps))
-                if topology:
+                if topology or separation:
                     source, _ = _sides(axes[t], xyz[t, 18:22], soften=0.)
                     # A strict interior crossing requires two opposite signs on *each* segment.
-                    if np.all(source[::2]*source[1::2] < 0.) and np.min(np.abs(source)) > .005:
+                    if topology and np.all(source[::2]*source[1::2] < 0.) and np.min(np.abs(source)) > .005:
                         goal = np.minimum(.015, .5*np.abs(source))
                         self.topology[t] = (np.sign(source), goal, topology*ramp)
+                    elif separation:
+                        # Keep the two endpoints on the same side of a *single* reliable separating
+                        # line. Do not force both lines or assign a side during a shallow crossing.
+                        pair = source.reshape(2, 2)
+                        margins = np.maximum(np.min(pair, axis=1), -np.max(pair, axis=1))
+                        k = int(margins.argmax())
+                        if margins[k] > .005:
+                            used = np.repeat(np.arange(2) == k, 2)
+                            self.topology[t] = (np.sign(source)*used, min(.01, .5*margins[k])*used,
+                                                separation*ramp)
                 if not weight and t not in self.topology:
                     continue
                 self.sample[t] = (coeff, sign, low, high, allowed, weight*ramp)

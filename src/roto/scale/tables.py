@@ -20,7 +20,8 @@ PAIRED = (
     "world", "suspects", "worstLocal", "longArcs", "worstLong", "ground", "self", "limit", "velocity",
     "tendon", "seconds", "top95", "flank95", "curve95", "near3", "near1", "near01", "nearLongest1",
 )
-CROSS = ("positive", "retained", "added", "negative", "wrong", "strong", "strong_kept", "ordered_kept")
+CROSS = ("positive", "retained", "added", "negative", "wrong", "strong", "strong_kept", "ordered_kept",
+         "strong_both", "reversed")
 
 
 def dist(prefix, x, *, tail=False):
@@ -126,7 +127,8 @@ def read_record(root, record, scale, method, review="review", label="audit"):
     metrics = summarize(arrays)
     row = report_row(record, meta, report, audit)
     for key in CROSS:
-        row["cross_"+key] = sum(c[key] for c in audit["crossings"]) if "crossings" in audit else None
+        cs = audit.get("crossings")
+        row["cross_"+key] = sum(c[key] for c in cs) if cs is not None and all(key in c for c in cs) else None
     heads = audit.get("headroom")
     row.update(near3=heads["any_fraction"] if heads else None,
                near1=heads["tighter"]["1"]["any_fraction"] if heads else None,

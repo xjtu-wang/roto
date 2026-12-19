@@ -34,7 +34,7 @@ def stencil(n, fps, a, b=None):
     return selected, weights[selected]
 
 
-def contrasts(evidence, mapping, sole, precision, *, separate=False):
+def contrasts(evidence, mapping, sole, precision, *, separate=False, hand_returns=0.):
     """Protect mapped prominence on both flanks. Do not require matching an absolute hand height.
 
     The time window and extremum identities come only from human motion. Speeds already have a separate
@@ -55,16 +55,18 @@ def contrasts(evidence, mapping, sole, precision, *, separate=False):
         desired = .95*min(p.value, delta)
         if desired <= 0.:
             continue
-        if separate and p.kind.endswith(("_hand", "_reach")):
+        if ((separate and p.kind.endswith(("_hand", "_reach"))) or
+                (hand_returns and p.kind.endswith("_hand"))):
             # Separate one-sided costs in shoulder-relative coordinates. A correct high point cannot
             # be pushed higher by an arm that did not return far enough on either side of the peak.
             high = y[p.frame] - .5*(delta-desired)
             low = high-desired
+            weight = hand_returns if hand_returns and p.kind.endswith("_hand") else precision
             ids, weights = stencil(len(x), fps, p.frame)
-            result.append(Contrast(p.kind, ids, weights, high, precision*fps*.10, p.frame, p.frame))
+            result.append(Contrast(p.kind, ids, weights, high, weight*fps*.10, p.frame, p.frame))
             for base in (p.start, p.stop):
                 ids, weights = stencil(len(x), fps, base)
-                result.append(Contrast(p.kind, ids, -weights, -low, precision*fps*.10, p.frame, base))
+                result.append(Contrast(p.kind, ids, -weights, -low, weight*fps*.10, p.frame, base))
             continue
         for base in (p.start, p.stop):
             ids, weights = stencil(len(x), fps, p.frame, base)
@@ -85,11 +87,11 @@ def hinge(trace, term):
 
 
 class Prominence:
-    def __init__(self, robot, model, evidence, mapping, weight, *, separate=False):
+    def __init__(self, robot, model, evidence, mapping, weight, *, separate=False, hand_returns=0.):
         n = len(mapping.xyz)
         self.sole = sole_samples(robot)
         self.bodies = np.array([model.body(x).id for x in BODIES])
-        self.terms = contrasts(evidence, mapping, self.sole, weight, separate=separate)
+        self.terms = contrasts(evidence, mapping, self.sole, weight, separate=separate, hand_returns=hand_returns)
         self.sample = [set() for _ in range(n)]
         for term in self.terms:
             for i in term.frames:

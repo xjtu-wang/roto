@@ -224,3 +224,20 @@ def test_end_on_forearm_retains_finite_differentiable_rows():
             return _sides(a/np.linalg.norm(a), points+h*jac[:, :, k])[0]
         fd = (distances(1.e-7)-distances(-1.e-7))/2.e-7
         np.testing.assert_allclose(fd, rows[:, k], atol=1.e-6, rtol=1.e-7)
+
+
+def test_separated_pair_protects_one_witness_axis_only(rig):
+    robot, m, *_ = rig
+    crossed, missed = close_miss(robot)
+    src = evidence(robot, missed)
+    loss = Crossing(m, src, 0., separation=48000.)
+    assert len(loss.topology) == 39
+    assert np.count_nonzero(loss.topology[20][0]) == 2
+    assert evaluate(loss, m, missed).point == 0.
+    result = evaluate(loss, m, crossed)
+    assert result.point > 0.
+    d = np.random.default_rng(9717).normal(size=m.nv)
+    f = [evaluate(loss, m, kin.integrate(m, crossed[None], d[None], a)[0], jac=False).point
+         for a in (-1.e-6, 1.e-6)]
+    np.testing.assert_allclose((f[1]-f[0])/2.e-6, d@result.g, rtol=1.e-6)
+    assert not Crossing(m, evidence(robot, crossed), 0., separation=48000.).topology

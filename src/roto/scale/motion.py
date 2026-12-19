@@ -38,10 +38,12 @@ class MotionCost:
     rate: float = 0.             # smooth hinge-rate cost relative to instantaneous source activity
     prominence: float = 0.       # one-sided deficit on spatial changes at source event frames
     separate: bool = False       # evaluate hand peaks and returns in shoulder-relative coordinates
+    hand_returns: float = 0.     # optional independent precision on shoulder-relative vertical landmarks
     arc: float = 0.              # hinge travel in several time windows relative to the moving source
     reserve: float = 0.          # soft interior preference within three degrees of a hinge bound
     crossing: float = 0.         # front-to-back order and proximity at matched forearm fractions
     topology: float = 0.         # projected segment intersection on confident source frames
+    separation: float = 0.       # avoid a spurious crossing on confidently separated source frames
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -140,8 +142,10 @@ class MotionSolver(SoftSolver):
             self.prior = seed[:, 7:].copy()
             self.trust = confidence(robot, mapping, human, seed, bend=cost.bend)
         evidence = Evidence(human, robot, Policy())
-        self.crossing = Crossing(self.model, evidence, cost.crossing, topology=cost.topology)
-        self.prominence = (Prominence(robot, self.model, evidence, mapping, cost.prominence, separate=cost.separate)
+        self.crossing = Crossing(self.model, evidence, cost.crossing,
+                                 topology=cost.topology, separation=cost.separation)
+        self.prominence = (Prominence(robot, self.model, evidence, mapping, cost.prominence, separate=cost.separate,
+                                      hand_returns=cost.hand_returns)
                            if cost.prominence else None)
         self.trajectory = np.empty((self.T, 12))
         self.jac = np.empty((self.T, 12, self.nv))
@@ -306,6 +310,7 @@ COSTS["damped"] = replace(COSTS["match"], rate=.36)
 COSTS["peaks"] = replace(COSTS["damped"], prominence=4500.)
 COSTS["peaks2"] = replace(COSTS["damped"], prominence=15000.)
 COSTS["shape"] = replace(COSTS["peaks2"], separate=True)
+COSTS["flanks"] = replace(COSTS["peaks2"], hand_returns=6000.)
 COSTS["arc"] = replace(COSTS["damped"], arc=10.)
 COSTS["arc2"] = replace(COSTS["damped"], arc=36.)
 COSTS["reserve"] = replace(COSTS["damped"], reserve=160.)
@@ -313,6 +318,9 @@ COSTS["order"] = replace(COSTS["damped"], crossing=6000.)
 COSTS["overlap"] = replace(COSTS["damped"], topology=12000.)
 COSTS["relation"] = replace(COSTS["damped"], crossing=6000., topology=12000.)
 COSTS["relation2"] = replace(COSTS["damped"], crossing=6000., topology=48000.)
+COSTS["relation3"] = replace(COSTS["relation2"], topology=160000.)
+COSTS["signed"] = replace(COSTS["relation3"], separation=48000.)
+COSTS["inside"] = replace(COSTS["damped"], topology=160000.)
 
 
 def ablations(cost):
@@ -347,7 +355,9 @@ def ablations(cost):
     if cost.rate:
         variants.update(rate=replace(cost, rate=0.))
     if cost.prominence:
-        variants.update(prominence=replace(cost, prominence=0., separate=False))
+        variants.update(prominence=replace(cost, prominence=0., separate=False, hand_returns=0.))
+    if cost.hand_returns:
+        variants.update(returns=replace(cost, hand_returns=0.))
     if cost.separate:
         variants.update(separate=replace(cost, separate=False))
     if cost.arc:
@@ -358,6 +368,8 @@ def ablations(cost):
         variants.update(crossing=replace(cost, crossing=0.))
     if cost.topology:
         variants.update(topology=replace(cost, topology=0.))
+    if cost.separation:
+        variants.update(separation=replace(cost, separation=0.))
     return variants
 
 
