@@ -431,6 +431,7 @@ COSTS["edge"] = replace(COSTS["posture"], odd_extension=True)
 COSTS["feet"] = replace(COSTS["edge"], ankle_axis=80.)
 COSTS["glide"] = replace(COSTS["feet"], contact_s=.018)
 COSTS["light"] = replace(COSTS["feet"], tracking=replace(COSTS["feet"].tracking, contact=.15))
+COSTS["glide-light"] = replace(COSTS["glide"], tracking=replace(COSTS["glide"].tracking, contact=.15))
 # Control for the exact same hierarchy initialization and 16-step SQP allowance. Use native ROTO
 # weights plus only the direct soft position terms of the combined motion solver.
 COSTS["position"] = MotionCost(Weights(42000., 80000.), horizon_s=0., direction=0., proximity=0.)
@@ -445,7 +446,7 @@ def endpoint_precision(cost, factor):
                    horizon_s=cost.horizon_s / np.sqrt(factor))
 
 
-for _name in ("position", "edge", "feet"):
+for _name in ("position", "edge", "feet", "glide"):
     COSTS[_name+"-half"] = endpoint_precision(COSTS[_name], .5)
     COSTS[_name+"-double"] = endpoint_precision(COSTS[_name], 2.)
 

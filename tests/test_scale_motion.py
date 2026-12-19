@@ -184,7 +184,7 @@ def test_travel_reference_preserves_both_moving_cuts_and_interior(fps):
     padded = np.pad(signal, ((12, 12), (0, 0), (0, 0)), mode="reflect", reflect_type="odd")
     np.testing.assert_allclose(edge, np.diff(smooth(padded, fps, .018)[12:-12], axis=0), atol=1.e-14)
 
-@pytest.mark.parametrize("name", ["edge", "feet", "position"])
+@pytest.mark.parametrize("name", ["edge", "feet", "position", "glide"])
 @pytest.mark.parametrize("variant, factor", [("half", .5), ("double", 2.)])
 def test_endpoint_sweep_keeps_interframe_weights(tmp_path, name, variant, factor):
     from dataclasses import replace
@@ -232,3 +232,4 @@ def test_filter_contact_steps_by_slot_without_crossing_gaps_or_turns(fps):
     for i in (4, 5, 6, 7):
         np.testing.assert_allclose(out.disp[i], src.disp[i])
     assert COSTS["glide-no-filter"] == COSTS["feet"]
+    assert COSTS["glide-light-no-filter"] == COSTS["light"]
