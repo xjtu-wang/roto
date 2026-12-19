@@ -38,7 +38,7 @@ def evaluate(model, loss, pose, t, *, jac=True):
     return fr
 
 
-def reference(model, pose, mapping, t, knee, segment):
+def reference(model, pose, mapping, t, knee, segment, *, bind=None):
     """Direct MuJoCo body readout, independent left and right residuals, no matrix from the solver."""
     d = mujoco.MjData(model)
     d.qpos[:] = pose
@@ -47,14 +47,41 @@ def reference(model, pose, mapping, t, knee, segment):
     for i, side in enumerate(("left", "right")):
         a, b, c = [d.body(side+"_"+part+"_link").xpos.copy() for part in ("hip_pitch", "knee", "ankle_roll")]
         x, y, z = mapping.xyz[t, [1+i, 4+i, 7+i]]
-        out.extend((np.sqrt(knee)*(b-y), np.sqrt(segment)*((b-a)-(y-x)), np.sqrt(segment)*((c-b)-(z-y))))
+        first, second = y-x, z-y
+        if bind is not None:
+            first *= bind[i, 0]/np.linalg.norm(first)
+            second *= bind[i, 1]/np.linalg.norm(second)
+        out.extend((np.sqrt(knee)*(b-y), np.sqrt(segment)*((b-a)-first), np.sqrt(segment)*((c-b)-second)))
     return np.concatenate(out)
 
 
-@pytest.mark.parametrize("knee,segment", [(1110., 0.), (0., 370.), (1110., 370.)])
-def test_full_mujoco_tangent_gradient_and_gauss_newton(scene, knee, segment):
-    _, model, q, mapping = scene
-    loss = Leg(model, mapping, knee=knee, segment=segment)
+def bind_lengths(robot, model):
+    d = mujoco.MjData(model)
+    d.qpos[:] = robot.bind_qpos
+    mujoco.mj_forward(model, d)
+    points = [[d.body(side+"_"+name+"_link").xpos for name in ("hip_pitch", "knee", "ankle_roll")]
+              for side in ("left", "right")]
+    return np.linalg.norm(np.diff(points, axis=1), axis=-1)
+
+
+@pytest.mark.parametrize("knee,segment,robot_lengths,mismatch_m", [
+    (1110., 0., False, 0.), (0., 370., False, 0.), (1110., 370., False, 0.),
+    (1110., 370., False, .03), (0., 370., True, 0.), (1110., 370., True, .03)])
+def test_full_mujoco_tangent_gradient_and_gauss_newton(scene, knee, segment, robot_lengths, mismatch_m):
+    robot, model, q, mapping = scene
+    if robot_lengths or mismatch_m:
+        xyz = mapping.xyz.copy()
+        xyz[:, 7:9] -= .17*(xyz[:, 7:9]-xyz[:, 4:6])
+        mapping = replace(mapping, xyz=xyz)
+    loss = Leg(model, mapping, knee=knee, segment=segment, robot_lengths=robot_lengths, mismatch_m=mismatch_m)
+    bind = bind_lengths(robot, model)
+    if mismatch_m:
+        lengths = []
+        for a, b, c in ((1, 4, 7), (2, 5, 8)):
+            for frame in mapping.xyz:
+                lengths.append(np.linalg.norm(frame[c]-frame[b])+np.linalg.norm(frame[b]-frame[a]))
+        gap = np.median(lengths)-bind.sum(axis=1).mean()
+        segment /= 1.+(gap/mismatch_m)**2
     t, pose = 3, q[6]
     exact = evaluate(model, loss, pose, t)
     no_jac = evaluate(model, loss, pose, t, jac=False)
@@ -62,7 +89,7 @@ def test_full_mujoco_tangent_gradient_and_gauss_newton(scene, knee, segment):
     assert not hasattr(no_jac, "bj")
 
     def residual(p):
-        return reference(model, p, mapping, t, knee, segment)
+        return reference(model, p, mapping, t, knee, segment, bind=bind if robot_lengths else None)
 
     e = residual(pose)
     eps = 1.e-6
@@ -149,3 +176,65 @@ def test_reject_nonfinite_or_negative_precision_and_target(scene):
     for bad in (xyz[:0], xyz[:, :8], xyz[:, :, :2], xyz[0]):
         with pytest.raises(ValueError):
             Leg(model, replace(mapping, xyz=bad), segment=10.)
+
+
+@pytest.mark.parametrize("delta", [-.043, .043])
+def test_reconstruct_direction_and_weight_by_original_mismatch_independently(scene, delta):
+    robot, model, _, mapping = scene
+    bind = np.tile(robot.bind_qpos, (9, 1))
+    exact = known(robot, bind)
+    xyz = exact.xyz.copy()
+    shin = xyz[:, 7:9]-xyz[:, 4:6]
+    xyz[:, 7:9] += delta*shin/np.linalg.norm(shin, axis=-1, keepdims=True)
+    xyz[0, 7] += np.array([.8, .3, .2])  # a single noisy marker must not dominate the median
+    goal = replace(mapping, xyz=xyz, info={"scale": 123.})
+    saved = xyz.copy()
+    pose = bind[4]
+    for rebuild in (False, True):
+        terms = Leg(model, goal, segment=400., robot_lengths=rebuild, mismatch_m=.043)
+        base = Leg(model, goal, segment=400., robot_lengths=rebuild)
+        assert terms.segment_scale == pytest.approx(.5)
+        assert base.segment_scale == 1.
+        assert evaluate(model, terms, pose, 4).point == pytest.approx(0. if rebuild else .5*400.*delta**2)
+        # A pose with different segment directions still has half cost, gradient and curvature.
+        bent = pose.copy()
+        bent[[10, 16]] = [.6, .3]
+        a, b = (evaluate(model, item, bent, 4) for item in (terms, base))
+        assert a.point == pytest.approx(b.point/2.) and a.point > 0.
+        np.testing.assert_allclose(a.g, b.g/2., atol=1.e-10)
+        np.testing.assert_allclose(a.H, b.H/2., atol=1.e-10)
+        np.testing.assert_array_equal(terms.target, saved[:, [1, 2, 4, 5, 7, 8]])
+    np.testing.assert_array_equal(goal.xyz, saved)
+
+
+def test_optional_length_controls_preserve_absolute_knees_and_reject_invalid_inputs(scene):
+    _, model, q, mapping = scene
+    options = dict(robot_lengths=True, mismatch_m=.021)
+    base = evaluate(model, Leg(model, mapping, knee=150.), q[0], 3)
+    controlled = evaluate(model, Leg(model, mapping, knee=150., **options), q[0], 3)
+    assert base.point == controlled.point
+    np.testing.assert_array_equal(base.g, controlled.g)
+    np.testing.assert_array_equal(base.H, controlled.H)
+    for bad in (-1., np.inf, np.nan):
+        with pytest.raises(ValueError):
+            Leg(model, mapping, segment=4., mismatch_m=bad)
+    with pytest.raises(ValueError):
+        Leg(model, mapping, segment=4., robot_lengths="False")
+    xyz = mapping.xyz.copy()
+    xyz[2, 4] = xyz[2, 1]
+    collapsed = replace(mapping, xyz=xyz)
+    with pytest.raises(ValueError, match="zero-length"):
+        Leg(model, collapsed, segment=1., **options)
+    # Without a direction request, no normalization is needed.
+    assert np.isfinite(evaluate(model, Leg(model, collapsed, segment=1., mismatch_m=.02), q[0], 2).point)
+
+
+def test_optional_weight_matches_each_mappings_scale_and_leg_metadata(scene):
+    robot, model, _, mapping = scene
+    human = replace(mapping.motion, meta=dict(mapping.motion.meta, binding="soma-skin"))
+    for plan in construct(human, robot).values():
+        info = plan.info
+        gap = info["scale"]*info["human_leg_m"]-info["g1_leg_m"]
+        for flag in (False, True):
+            loss = Leg(model, plan, segment=400., robot_lengths=flag, mismatch_m=.03)
+            assert loss.segment_scale == pytest.approx(1./(1.+(gap/.03)**2))

@@ -51,6 +51,8 @@ class MotionCost:
     integral: float = 0.         # signed upper-arm twist on several time scales
     knee_position: float = 0.    # world-frame knee origins in the chosen mapping
     leg_segment: float = 0.      # metric hip-knee and knee-ankle vectors
+    leg_lengths: bool = False    # use the G1 length of each leg segment, keeping its source direction
+    leg_mismatch: float = 0.     # halve segment weight at this recorded leg-length mismatch in metres
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -116,7 +118,8 @@ class MotionSolver(SoftSolver):
         super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
         self.temporal = temporal_weights(human, self.lam, cost.adaptive) if cost.adaptive else None
         self.arc = HingeTravel(human, cost.arc) if cost.arc else None
-        self.legs = (Leg(self.model, mapping, knee=cost.knee_position, segment=cost.leg_segment)
+        self.legs = (Leg(self.model, mapping, knee=cost.knee_position, segment=cost.leg_segment,
+                         robot_lengths=cost.leg_lengths, mismatch_m=cost.leg_mismatch)
                      if cost.knee_position or cost.leg_segment else None)
         self.spin = ArmSpin(self.model, human) if (cost.spin or cost.integral) and self.T > 1 else None
         if cost.knee:
@@ -382,6 +385,9 @@ COSTS["integral-leg"] = replace(COSTS["leg"], integral=12.)
 COSTS["pelvis"] = replace(COSTS["integral-leg"], base=21000.)
 COSTS["attitude"] = replace(COSTS["integral-leg"], pelvis=190., chest=230.)
 COSTS["torso"] = replace(COSTS["attitude"], base=21000.)
+COSTS["length"] = replace(COSTS["integral-leg"], leg_lengths=True)
+COSTS["mismatch"] = replace(COSTS["integral-leg"], leg_mismatch=.04)
+COSTS["length-weighted"] = replace(COSTS["length"], leg_mismatch=.04)
 # Control for the exact same hierarchy initialization and 16-step SQP allowance. Use native ROTO
 # weights plus only the direct soft position terms of the combined motion solver.
 COSTS["position"] = MotionCost(Weights(42000., 80000.), horizon_s=0., direction=0., proximity=0.)
@@ -444,7 +450,11 @@ def ablations(cost):
     if cost.knee_position:
         variants.update(kneepos=replace(cost, knee_position=0.))
     if cost.leg_segment:
-        variants.update(leg=replace(cost, leg_segment=0.))
+        variants.update(leg=replace(cost, leg_segment=0., leg_lengths=False, leg_mismatch=0.))
+    if cost.leg_lengths:
+        variants.update(length=replace(cost, leg_lengths=False))
+    if cost.leg_mismatch:
+        variants.update(mismatch=replace(cost, leg_mismatch=0.))
     return variants
 
 
