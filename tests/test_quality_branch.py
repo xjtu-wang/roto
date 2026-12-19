@@ -125,7 +125,7 @@ def test_reject_out_and_back_and_displaced_excursion(shoulder, tmp_path):
     original = v.check(path)
     event = next(e for e in original["events"] if e["kind"] == "branch")
     i, j = interval(event, motion.time)
-    assert j - i > 1 and slow_arm(v, event)
+    assert j - i > 1 and slow_arm(v, event) is True
     motion.joints[i + 1, 20, 0] += .2
     assert not slow_arm(v, event)
     old = arm_metrics(v, event, 4, 33)

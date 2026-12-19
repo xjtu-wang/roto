@@ -48,7 +48,7 @@ def slow_arm(v, e):
     if not e["part"].endswith("_arm"):
         return False
     ev = motion_evidence(v, e)
-    return ev["source_max_m_s"] < .85 and ev["source_max_rad_s"] < 2. * v.cfg.source_rate
+    return bool(ev["source_max_m_s"] < .85 and ev["source_max_rad_s"] < 2. * v.cfg.source_rate)
 
 
 def arm_metrics(v, e, first, last):
