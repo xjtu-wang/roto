@@ -58,7 +58,10 @@ class Motion:
             s = Source(float(z["fps"]), z["targets"], z["normals"], z["toe"], z["heel"])
             m = cls(s, z["joints"], z["frames"], z["source_frame"], json.loads(str(z["meta"])))
             meta = m.meta
-            raw = timing.source_frames(meta["stop"] - meta["start"], meta["raw_fps"], meta["scale"]) + meta["start"]
+            raw = _samples(meta["stop"] - meta["start"], meta["raw_fps"], meta["scale"],
+                           meta.get("realtime_fps")) + meta["start"]
+            if s.fps != meta.get("realtime_fps", FPS):
+                raise ValueError("invalid playback clock")
             if (not np.array_equal(z["time"], m.time) or not np.array_equal(z["joint_names"], JOINTS)
                     or not np.array_equal(z["parents"], PARENTS) or not np.array_equal(z["source_frame"], raw)
                     or not np.array_equal(z["source_time"], raw / meta["raw_fps"])):
@@ -96,7 +99,13 @@ def _range(n, row):
     return slice(start, end)
 
 
-def _bvh(path, row, robot, rig):
+def _samples(n, fps, scale, realtime_fps):
+    if realtime_fps is None:
+        return timing.source_frames(n, fps, scale)
+    return timing.realtime_frames(n, fps, realtime_fps)
+
+
+def _bvh(path, row, robot, rig, realtime_fps=None):
     names, parents, offsets, channels, data, step = soma.read_bvh(path)
     frame = _range(len(data), row)
     data = data[frame]
@@ -113,12 +122,12 @@ def _bvh(path, row, robot, rig):
             raise ValueError("the native SOMA reader takes whole BVH clips")
         if not rig:
             raise ValueError("provide the uniform BONES rig or specify an explicit alternative rig")
-        clip = soma.load_clip(path, robot, rig)
+        clip = soma.load_clip(path, robot, rig, realtime_fps=realtime_fps)
         scale = clip.info["scale"]
     else:
         height = .01 * sum(np.linalg.norm(offsets[indices[j]]) for j in (4, 7, 3, 6, 9, 12, 15)) + .225
         scale = float(robot.soma["robot_height"]) / height
-    tau = timing.source_frames(len(data), fps, scale)
+    tau = _samples(len(data), fps, scale, realtime_fps)
     pos = np.broadcast_to(.01 * offsets, (len(data), *offsets.shape)).copy()
     r = np.tile(np.eye(3), (len(data), len(names), 1, 1))
     col = 0
@@ -138,6 +147,8 @@ def _bvh(path, row, robot, rig):
     frames = AXES @ frames[:, indices]
     meta = dict(raw_fps=fps, frame_time=step, raw_offsets_cm=offsets.tolist(), raw_names=names,
                 raw_parents=parents, channels=channels, scale=scale, start=frame.start, stop=frame.stop)
+    if realtime_fps is not None:
+        meta.update(realtime_fps=realtime_fps)
     if is_soma:
         z0 = clip.info["source_floor"]["z0"] * scale
         joints[..., 2] -= z0
@@ -160,7 +171,7 @@ def _regression(path):
     return weights @ verts, regression, verts, modes, file_hash(path)
 
 
-def _amass(path, row, robot, model_dir):
+def _amass(path, row, robot, model_dir, realtime_fps=None):
     with np.load(path, allow_pickle=False) as z:
         if str(z["surface_model_type"]).lower() != "smplx":
             raise ValueError("expected an AMASS SMPL-X stageii clip")
@@ -178,7 +189,7 @@ def _amass(path, row, robot, model_dir):
     rest = rest + directions[..., :len(betas)] @ betas
     height = np.ptp(verts[:, 1] + modes[:, 1, :len(betas)] @ betas)
     scale = float(robot.soma["robot_height"] / height)
-    tau = timing.source_frames(len(pose), fps, scale)
+    tau = _samples(len(pose), fps, scale, realtime_fps)
     rot = Rotation.from_rotvec(pose.reshape(-1, 3)).as_matrix().reshape(-1, 22, 3, 3)
     rot, trans = timing.resample(rot, trans, tau)
     pos = np.tile(rest - rest[list(PARENTS)], (len(tau), 1, 1))
@@ -186,6 +197,8 @@ def _amass(path, row, robot, model_dir):
     p, r = _fk(rot, pos, PARENTS)
     meta = dict(binding="smplx-segments", raw_fps=fps, scale=scale, identity=gender,
                 model_sha256=sha, start=frame.start, stop=frame.stop)
+    if realtime_fps is not None:
+        meta.update(realtime_fps=realtime_fps)
     return _segments(p * scale, r, tau + frame.start, meta, robot)
 
 
@@ -232,11 +245,12 @@ def _segments(p, r, tau, meta, robot):
         target[:, sel] = center[:, None] + np.einsum("tij,nj->tni", rot, s["bind_world_pos"][sel] - anchor)
         normal[:, sel] = np.einsum("tij,nj->tni", rot, s["bind_world_normals"][sel])
     low = np.stack([target[:, slots == foot, 2].min(1) for foot in s["foot_body_names"]], axis=1)
-    z0, evidence = estimate_support_floor(low, FPS)
+    fps = meta.get("realtime_fps", FPS)
+    z0, evidence = estimate_support_floor(low, fps)
     p[..., 2] -= z0
     target[..., 2] -= z0
     meta.update(base_floor_m=z0, floor=evidence)
-    source = Source(FPS, target, normal, p[:, 10:12].copy(), p[:, 7:9].copy())
+    source = Source(fps, target, normal, p[:, 10:12].copy(), p[:, 7:9].copy())
     return Motion(source, p, r, tau, meta)
 
 
@@ -254,7 +268,7 @@ def estimate_support_floor(low, fps):
     return float(np.median(z)), dict(n_stance_frames=len(np.unique(t)), note="ok", drift_m=drift)
 
 
-def read(record, folder, robot: Robot, *, rig=None, smplx=None):
+def read(record, folder, robot: Robot, *, rig=None, smplx=None, realtime_fps=None):
     """Read a manifest entry and check original bytes before constructing any targets."""
     path = Path(folder) / record["path"]
     if file_hash(path) != record["sha256"]:
@@ -262,9 +276,9 @@ def read(record, folder, robot: Robot, *, rig=None, smplx=None):
     if record["dataset"] not in {"boneseed", "amass", "lafan"}:
         raise ValueError("unsupported source")
     if record["dataset"] == "amass":
-        motion = _amass(path, record, robot, smplx)
+        motion = _amass(path, record, robot, smplx, realtime_fps)
     else:
-        motion = _bvh(path, record, robot, rig)
+        motion = _bvh(path, record, robot, rig, realtime_fps)
     motion.meta.update(record=record)
     if len(motion.source.targets) != len(motion.joints) or not np.isfinite(motion.joints).all():
         raise ValueError("invalid or mismatched human FK")

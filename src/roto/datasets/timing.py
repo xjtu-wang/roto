@@ -14,6 +14,14 @@ from scipy.spatial.transform import Rotation, Slerp
 OUTPUT_FPS = 30.0   # frame rate of every output
 
 
+def realtime_frames(n: int, fps: float, output_fps: float) -> np.ndarray:
+    """Original seconds at a common output rate, independent of spatial scale. No extrapolation."""
+    if n < 1 or not np.all(np.isfinite([fps, output_fps])) or min(fps, output_fps) <= 0:
+        raise ValueError("invalid source length or clock")
+    r = output_fps / fps
+    return np.minimum(np.arange(int(np.floor((n - 1) * r + 1e-9)) + 1) / r, n - 1)
+
+
 def source_frames(n: int, fps: float, scale: float) -> np.ndarray:
     """The source frame, fractional, of every output frame of a clip of ``n`` frames at ``fps`` on a robot at the
     scale ``scale``: k / r for k = 0 .. floor((n - 1) r), r = sqrt(scale) OUTPUT_FPS / fps output frames per source

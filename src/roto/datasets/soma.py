@@ -323,12 +323,13 @@ def frame_rate(frame_time: float) -> int:
     return round(1.0 / frame_time)
 
 
-def source_from_bvh(bvh_path: str | Path, soma: dict) -> Source:
+def source_from_bvh(bvh_path: str | Path, soma: dict, *, realtime_fps: float | None = None) -> Source:
     """Slot targets, slot normals and the toe and heel tracks of a BVH clip at timing.OUTPUT_FPS: each output frame
     poses the rig with the BVH local rotations (slerp) and Hips translation (linear) at its source time
     (``timing.source_frames`` at the scale smpl_scale)."""
     names, _, _, channels, values, frame_time = read_bvh(bvh_path)
-    tau = timing.source_frames(len(values), frame_rate(frame_time), float(soma["smpl_scale"]))
+    tau = (timing.source_frames(len(values), frame_rate(frame_time), float(soma["smpl_scale"]))
+           if realtime_fps is None else timing.realtime_frames(len(values), frame_rate(frame_time), realtime_fps))
     public = soma["public_joint_names"].tolist()
     feet = [public.index(n) for n in ("LeftToeBase", "RightToeBase", "LeftFoot", "RightFoot")]
     tg, nt, ft = [], [], []
@@ -342,7 +343,8 @@ def source_from_bvh(bvh_path: str | Path, soma: dict) -> Source:
         nt.append(slot_normals(v, soma))
         ft.append(to_retarget_frame(G[:, feet][..., :3, 3], soma))
     ft = np.concatenate(ft)
-    return Source(fps=timing.OUTPUT_FPS, targets=np.concatenate(tg), normal_targets=np.concatenate(nt),
+    return Source(fps=timing.OUTPUT_FPS if realtime_fps is None else realtime_fps,
+                  targets=np.concatenate(tg), normal_targets=np.concatenate(nt),
                   toe=ft[:, :2], heel=ft[:, 2:])
 
 
@@ -405,13 +407,14 @@ def estimate_floor(targets: np.ndarray, body_names, foot_bodies) -> dict:
     return dict(z0=z0, z_left=z_left, z_right=z_right, n_stance_frames=n_stance, note="; ".join(notes) or "ok")
 
 
-def load_clip(bvh: str | Path, robot: Robot, rig: str | Path = RIG) -> Clip:
+def load_clip(bvh: str | Path, robot: Robot, rig: str | Path = RIG, *, realtime_fps: float | None = None) -> Clip:
     """The Clip of a SOMA BVH clip on ``robot`` with the SOMA rig ``rig`` (``bound_rig``): the source with its floor
     (``estimate_floor`` on the human, the targets over smpl_scale, from the slots of the robot's foot bodies) at z = 0,
     on the floor plane, the file stem as name, the info fields ``bvh``, ``scale`` (smpl_scale) and ``source_floor``
     (the floor estimate, on the human) and the rig file in ``files``."""
     soma = bound_rig(robot, rig)
-    src, slots, s = source_from_bvh(bvh, soma), robot.slots, float(soma["smpl_scale"])
+    src = source_from_bvh(bvh, soma, realtime_fps=realtime_fps)
+    slots, s = robot.slots, float(soma["smpl_scale"])
     floor = estimate_floor(src.targets / s, slots["body_names"], slots["foot_body_names"])
     down = np.array([0.0, 0.0, s * floor["z0"]])
     return Clip(source=replace(src, targets=src.targets - down, toe=src.toe - down, heel=src.heel - down),
