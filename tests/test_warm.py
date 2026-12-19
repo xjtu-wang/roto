@@ -388,3 +388,27 @@ def test_locked_intervals_hold_the_bind_pose(tmp_path, name, locked):
     intervals = warm.locked_intervals(solver)
     assert sorted(tuple(np.degrees(x).round().astype(int).tolist()) for _, *x in intervals) == locked
     assert all(lo < solver.bind_qpos[solver.hinge_qpos[i]] < hi for i, lo, hi in intervals)
+
+
+def test_refine_reproduces_the_native_solve_from_shared_ik(tmp_path):
+    import time
+
+    p = conftest.fixture_problem(tmp_path, load_robot("unitree_g1"))
+    cfg = SqpConfig(max_iter=2)
+    expected, native = Solver(p, cfg).solve()
+    solver, cache = Solver(p, cfg), ocp.DenseCache()
+    passes = warm.generate_passes(solver, cache)
+    q, info, pick = warm.native_start(solver, passes, cache, time.perf_counter())
+    initial = q.copy()
+    actual, explicit = Solver(p, cfg).refine(q, info)
+    np.testing.assert_array_equal(q, initial)
+    np.testing.assert_array_equal(expected, actual)
+    assert explicit["final"] == native["final"]
+    assert np.bincount(pick, minlength=3).tolist() == native["warm_start"]["n_pick"]
+    assert "shift_max" not in info
+    expired, stopped = Solver(p, cfg).refine(q, deadline=0.)
+    assert stopped["reason"] == "time_limit" and stopped["iterations"] == 0
+    np.testing.assert_array_equal(expired, solver.restore_ground(q))
+    q[0, 7] = 50.
+    with pytest.raises(ValueError, match="limit"):
+        solver.refine(q)

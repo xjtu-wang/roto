@@ -423,16 +423,10 @@ def repair_ground(solver: Solver, q: np.ndarray, cache: ocp.DenseCache) -> tuple
     return q, n_bad, n_left
 
 
-def sequential_warm_start(solver: Solver) -> tuple[np.ndarray, dict]:
-    """Warm start of the trajectory SQP -> (q (T, nq), info): the passes (``sequential_pass``) in time order, in
-    reverse (not in a one-frame clip) and on the bind pose's branch of every two-branch chain (``lock_chains``), then
-    ``pick_passes``, ``blend`` and ``repair_ground``. The locked pass takes the frames of the pass in time order before
-    the first one outside a locked interval (``shared_frames``); without such a frame that pass stands for it.
-
-    info: the iteration and violation entries are those of the pass picked at each frame; ``n_pick`` counts the frames
-    picked from the pass in time order, the reverse pass and the locked pass; ``ground_frames`` and ``ground_left``
-    the frames ``repair_ground`` re-solves and those it leaves in violation."""
-    t0, T, cache = time.perf_counter(), solver.T, ocp.DenseCache()
+def generate_passes(solver: Solver, cache: ocp.DenseCache) -> dict[int, tuple[np.ndarray, ...]]:
+    """Generate the native IK passes once. A locked pass shares the forward prefix before its first unlocked pose.
+    When that prefix covers the clip there is no additional pass."""
+    T = solver.T
     passes = {0: sequential_pass(solver, 1, cache)}   # 0 in time order, 1 reverse, 2 locked
     if T > 1:
         passes[1] = sequential_pass(solver, -1, cache)
@@ -441,6 +435,13 @@ def sequential_warm_start(solver: Solver) -> tuple[np.ndarray, dict]:
     n_shared = shared_frames(locked, intervals, passes[0][0])
     if n_shared < T:
         passes[2] = sequential_pass(locked, 1, cache, passes[0], n_shared)
+    return passes
+
+
+def native_start(solver: Solver, passes: dict[int, tuple[np.ndarray, ...]], cache: ocp.DenseCache,
+                 t0: float) -> tuple[np.ndarray, dict, np.ndarray]:
+    """The native pick, blend and ground repair, returning also the pre-blend pass index at each frame."""
+    T = solver.T
     cand = np.stack([p[0] for p in passes.values()])
     pick = pick_passes(solver, cand)
     q, n_ground, n_left = repair_ground(solver, blend(solver, cand, pick), cache)
@@ -451,4 +452,13 @@ def sequential_warm_start(solver: Solver) -> tuple[np.ndarray, dict]:
                    qp_solves=int(cache.n_solves), qp_failed=int(cache.n_failed), qp_iters_total=int(cache.iters_total),
                    hard_max=float(hard.max()), coll_max=float(coll.max()), n_coll_frames=int((coll > 0).sum()),
                    n_pick=np.bincount(np.array(list(passes))[pick], minlength=3).tolist(),
-                   ground_frames=n_ground, ground_left=n_left)
+                   ground_frames=n_ground, ground_left=n_left), np.array(list(passes))[pick]
+
+
+def sequential_warm_start(solver: Solver) -> tuple[np.ndarray, dict]:
+    """Warm start of the trajectory SQP. Generate the forward, reverse and distinct locked passes, then pick,
+    blend and repair ground violations. The iteration and violation entries of info refer to the picked passes.
+    n_pick counts their frames, ground_frames the frames re-solved, ground_left those left in violation."""
+    t0, cache = time.perf_counter(), ocp.DenseCache()
+    q, info, _ = native_start(solver, generate_passes(solver, cache), cache, t0)
+    return q, info

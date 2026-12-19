@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- `Solver.refine` runs the trajectory SQP from a supplied whole-body warm start. The native IK passes can be
+  shared for paired comparisons.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added

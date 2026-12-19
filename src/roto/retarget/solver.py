@@ -690,9 +690,33 @@ class Solver:
         the step is rejected, or untried after a step that lowered the merit by at most that fraction or a rejected
         step. "trust_region_collapsed": a rejection halves the trust region below DELTA_MIN. "max_iter": the
         budget. Every stop returns a trajectory that holds every hard constraint, the ground to within HARD_TOL."""
-        cfg = self.cfg
         t_start = time.perf_counter()
         q_warm, warm_info = warm.sequential_warm_start(self)
+        return self._refine(q_warm, warm_info, t_start)
+
+    def refine(self, q_warm: np.ndarray, warm_info: dict | None = None, *,
+               deadline: float | None = None) -> tuple[np.ndarray, dict]:
+        """Run the same trajectory SQP from an explicit initial pose sequence. Timings exclude initialization.
+
+        Supply the full floating base in model order. The SQP restores ground clearance but depends on a feasible
+        joint, tendon and velocity start. An optional perf_counter deadline is checked between SQP iterations.
+        """
+        t_start = time.perf_counter()
+        q = np.array(q_warm, dtype=np.float64, copy=True)
+        if q.shape != (self.T, self.model.nq) or not np.isfinite(q).all():
+            raise ValueError("invalid initial trajectory shape or non-finite entries")
+        if np.max(np.abs(np.linalg.norm(q[:, 3:7], axis=1) - 1.0)) > HARD_TOL:
+            raise ValueError("initial trajectory needs unit root quaternions")
+        h = q[:, self.hinge_qpos]
+        if (self.limit_violation(h).max() > HARD_TOL or
+                np.max(self.ten_b - h @ self.ten_Ah.T, initial=0.) > HARD_TOL or
+                np.max(np.abs(np.diff(h, axis=0)) - self.vmax_frame, initial=0.) > HARD_TOL):
+            raise ValueError("initial trajectory violates a joint, tendon or velocity limit")
+        return self._refine(q, dict(warm_info or {}), t_start, deadline)
+
+    def _refine(self, q_warm: np.ndarray, warm_info: dict, t_start: float,
+                deadline: float | None = None) -> tuple[np.ndarray, dict]:
+        cfg = self.cfg
         q = self.restore_ground(q_warm)
         warm_info["shift_max"] = float(np.linalg.norm(q[:, :3] - q_warm[:, :3], axis=1).max())
         delta = DELTA_MAX
@@ -710,6 +734,9 @@ class Solver:
             return np.flatnonzero(trial.frame_coll > terms.frame_coll + RAISE_TOL)
 
         while it < cfg.max_iter:
+            if deadline is not None and time.perf_counter() >= deadline:
+                reason = "time_limit"
+                break
             it += 1
             step = self.step_qp(stages, c, delta)
             merit = terms_lin.merit(cfg)
