@@ -13,13 +13,15 @@ from ..quality.verify import angle
 from ..retarget.clip import versions, write_npz
 from .guard import ENDS
 from .local import REVIEW, body_poses, inspect, robot_chain, source_chain
+from .long_arc import inspect_long
 from .review import pairs
 from .study import execute, input_motion, parser, records, robot
 from .targets import KEYS, LENGTHS, SCALES
 
 # Chosen from real development events. All positions are inclusive, 120 Hz; always inspect the full clip as well.
 WINDOWS = {
-    "dev-branch-03": (("right_arm", 365, 389), ("right_arm", 406, 430)),
+    "dev-branch-02": (("left_arm", 216, 324), ("right_arm", 216, 324), ("right_arm", 253, 301)),
+    "dev-branch-03": (("right_arm", 365, 389), ("right_arm", 406, 430), ("right_arm", 332, 380)),
     "dev-contact-02": (("right_arm", 120, 160),),
     "dev-amplitude-04": (("right_arm", 547, 577), ("right_arm", 610, 670), ("right_arm", 676, 716)),
     "dev-amplitude-05": (("right_leg", 0, 40),),
@@ -68,7 +70,7 @@ def stage_evidence(r, m, q, goals, poses=None):
     windows = [span_details(m, q, p, R, goals, *w) for w in WINDOWS.get(tag, ()) if w[2] < len(q)]
     rows = inspect(m, r, q, poses=(p, R))
     suspects = [e for e in rows if e["reason"] in REVIEW]
-    return dict(counts=dict(Counter(e["reason"] for e in rows)), candidates=len(suspects),
+    return dict(counts=dict(Counter(e["reason"] for e in rows)), candidates=len(suspects), long=inspect_long(m, q),
                 excursion=max((e["excursion"] for e in suspects), default=0.), windows=windows, events=rows)
 
 

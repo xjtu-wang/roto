@@ -35,14 +35,15 @@ def loss(row):
     """Pseudo-Huber gives progressively less benefit near zero. No endpoint distance changes eligibility."""
     parts = {key: weight * (math.hypot(1., row[key] / scale) - 1.) for key, (scale, weight) in SCALES.items()
              if row[key] is not None}
-    parts.update(review=.6*row["local"] + .45*row["detour"] + .18*row["excess"] + .45*row["world"],
+    parts.update(review=.6*row["local"] + .45*row["detour"] + .18*row["excess"] + .45*row["world"]
+                 + .25*row["longArcs"],
                  defects=.5*sum(row["issues"].get(k, 0) for k in PROTECTED)
                          + .2*row["issues"].get("jitter", 0) + .6*row["speedMissing"])
     return parts
 
 
 def needs_retry(row):
-    return bool(row["issues"] or row["suspects"])
+    return bool(row["issues"] or row["suspects"] or row["longArcs"])
 
 
 def evidence(review, audit):
@@ -52,7 +53,10 @@ def evidence(review, audit):
     def add(name, part, event, rad=None):
         index[(name, part)].append((event["start"], event["stop"], event["peak"], rad))
 
-    for e in audit["stages"]["export"]["events"]:
+    exported = audit["stages"]["export"]
+    for e in exported["long"]:
+        add("long_arc", e["part"], e, e["excursion"])
+    for e in exported["events"]:
         if e["reason"] in REVIEW:
             add(e["reason"], e["part"], e, e["excursion"])
     for e in review["events"]:
@@ -108,7 +112,7 @@ def reasons(old, new):
         out.append("more_suspects")
     if new["worstLocal"] > old["worstLocal"] + .05:
         out.append("larger_excursion")
-    if (needs_retry(old) and new["suspects"] >= old["suspects"]
+    if (needs_retry(old) and new["suspects"] >= old["suspects"] and new["longArcs"] >= old["longArcs"]
             and new["worstLocal"] > old["worstLocal"] - .15
             and not any(new["issues"].get(k, 0) < n for k, n in old["issues"].items())):
         out.append("no_target_reduction")

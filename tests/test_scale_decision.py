@@ -8,7 +8,7 @@ def trial(method="team/main", **changes):
     x = dict.fromkeys(SCALES, 0.)
     x.update(method=method, clip="one", frames=721, duration=6., policy="v1", source="same", scale="team",
              ground=.05, self=0., velocity=0., limit=0., tendon=0., local=0, world=0, detour=0, excess=0,
-             suspects=0, issues={}, speedMissing=0, passed=True, evidence={}, wrist95=9.999, jerk=500.)
+             suspects=0, longArcs=0, issues={}, speedMissing=0, passed=True, evidence={}, wrist95=9.999, jerk=500.)
     return dict(x, **changes)
 
 
@@ -41,7 +41,7 @@ def test_pair_events_across_whole_clip():
         raw = [dict(start=a, stop=b, peak=p, part=part, reason=reason, excursion=r)
                for a, b, p, part, reason, r in rows]
         return evidence(dict(speed_peaks=[], events=[], branch_review=[]),
-                        dict(stages=dict(export=dict(events=raw))))
+                        dict(stages=dict(export=dict(events=raw, long=[]))))
     first = (245, 293, 251, "left_arm", "local", 2.4)
     a = events([first])
     for proposal in [(447, 495, 458, "left_arm", "local", 2.28),  # same chain, later
@@ -62,7 +62,7 @@ def test_speed_and_world_windows_stay_separate():
     physical = dict(branch_review=[dict(item, travel_rad=2.)],
                     events=[dict(item, kind="touch"), dict(item, kind="branch", value=2.)],
                     speed_peaks=[dict(hit=False, end=1, frame=2)])
-    empty = dict(stages=dict(export=dict(events=[])))
+    empty = dict(stages=dict(export=dict(events=[], long=[])))
     old = evidence(physical, empty)
     moved = evidence(dict(physical, speed_peaks=[dict(hit=False, end=1, frame=3)]), empty)
     assert displaced(old, moved, 120.) == ["unmatched_speed_1"]

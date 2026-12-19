@@ -17,7 +17,8 @@ PAIRED = (
     "base95", "pelvisDeg95", "chestDeg95", "wristDeg95", "ankleDeg95", "upper95", "forearm95", "leg95",
     "float95", "planted95", "extraMean", "slide95", "totalMean", "touch95", "touchMax",
     "miss", "peakErrMean", "phase95", "speedErrMean", "speedPhase95", "quiet", "acc", "jerk", "noiseRms",
-    "world", "suspects", "worstLocal", "ground", "self", "limit", "velocity", "tendon", "seconds",
+    "world", "suspects", "worstLocal", "longArcs", "worstLong", "ground", "self", "limit", "velocity",
+    "tendon", "seconds",
 )
 
 
@@ -78,6 +79,7 @@ def traces(main, audit):
 def report_row(record, meta, report, audit):
     x = report["metrics"]
     local = audit["stages"]["export"]
+    long = local.get("long")
     count = local["counts"]
     version = meta.get("version") or meta["protocol"]["version"]
     solver = meta.get("solver", {})
@@ -90,6 +92,8 @@ def report_row(record, meta, report, audit):
                 steps=solver.get("iterations"), world=report["issues"].get("branch", 0),
                 local=count.get("local", 0), excess=count.get("excess", 0), detour=count.get("detour", 0),
                 active=count.get("active_source", 0), suspects=local["candidates"], worstLocal=local["excursion"],
+                longArcs=len(long) if long is not None else None,
+                worstLong=max((e["excursion"] for e in long), default=0.) if long is not None else None,
                 quiet=x["quiet_rms_rad_s"], acc=x["joint_acc_rms"], jerk=x["jerk_rms"], jointV=x["joint_speed_max"],
                 jointA=x["joint_acc_max"], added=x["added_cm"], slip=x["slip_cm"], ground=x["ground_max_mm"],
                 self=x["self_max_mm"], groundFrame=x.get("ground_frame_max_mm"), selfFrame=x["self_frame_max_mm"],
@@ -140,6 +144,12 @@ def combine(items):
         result[k] = max(values(k), default=None)
     for k in ("suspects", "world", "local", "excess", "detour", "ground", "self"):
         result[k+"Clips"] = sum(v > 0. for v in values(k))
+    # Never count a missing long-window diagnostic as a clean recording.
+    full = len(values("longArcs")) == len(rows)
+    result.update(longArcs=total("longArcs") if full else None, worstLong=max(values("worstLong")) if full else None,
+                  longClips=sum(r["longArcs"] > 0 for r in rows) if full else None,
+                  clear=sum(bool(r["passed"] and not r["suspects"] and not r["longArcs"])
+                            for r in rows) if full else None)
     result.update(n=len(rows), issues=dict(issues), timePerMin=60*total("seconds") / total("duration"),
                   solver=dict(Counter(r["status"] or "other" for r in rows)),
                   clean=sum(r["passed"] and not r["suspects"] for r in rows))
@@ -220,9 +230,11 @@ def tabulate(args):
             for stage, info in evidence["stages"].items():
                 desc = dict(clip=row["clip"], method=key, stage=stage)
                 stages.append(dict(**desc, candidates=info["candidates"], excursion=info["excursion"],
+                                   longArcs=len(info["long"]) if "long" in info else None,
                                    **info["counts"]))
                 windows.extend(dict(**desc, **item) for item in info["windows"])
                 events.extend(dict(**desc, **item) for item in info["events"])
+                events.extend(dict(**desc, **item) for item in info.get("long", []))
             contacts.extend(dict(clip=row["clip"], method=key, **item) for item in evidence["touch"])
         tables[key] = {g: combine([items[i] for i in indexes]) for g, indexes in sets.items()}
         rows[key] = {item[0]["clip"]: item[0] for item in items}
