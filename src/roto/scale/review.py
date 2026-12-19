@@ -108,15 +108,16 @@ def measure(v, report, targets, scale):
     lag = max(1, round(.1 * v.fps))
     diff = actual - common
     traces["travel"] = np.linalg.norm(diff[lag:] - diff[:-lag], axis=-1) * 1e3
-    traces["own"] = traces[scale]
+    traces["own"] = (np.linalg.norm(actual - targets["own"], axis=-1) * 1e3
+                     if "own" in targets else traces[scale])
     traces["sole"] = r.soles
     traces["samples"] = r.samples
     traces["ground"] = -r.low * 1e3
     traces["collision"] = -r.gap * 1e3
     traces["float_mm"] = np.maximum(r.soles[..., 2][v.evidence.confidence >= .7], 0.) * 1e3
     traces["legacy"] = v.traces["end_mm"]
-    for key in ("wrist", "ankle"):
-        m["own_" + key] = m[f"{scale}_{key}"]
+    m["own_wrist"] = summary(traces["own"][:, :2])
+    m["own_ankle"] = summary(traces["own"][:, 2:])
     m["jerk_rms"] = rms(np.diff(r.q[:, 7:], n=3, axis=0) * v.fps ** 3)
     m["step_deg"] = np.rad2deg(np.abs(np.diff(r.q[:, 7:], axis=0))).max(initial=0.)
     m["joint_acc_rms"] = rms(v.traces["joint_acc"][1:-1])
@@ -175,7 +176,14 @@ def review(record, scale, mode, args):
     with np.load(target_path, allow_pickle=False) as z:
         if not np.array_equal(z["time"], motion.time) or not np.array_equal(z["source_frame"], motion.source_frame):
             raise ValueError("target clock mismatch")
-        report = check(v, file, {k: z[k] for k in (*SCALES, "rotations")}, scale, trace_file)
+        goals = {k: z[k] for k in (*SCALES, "rotations")}
+        if mode == "seed-offset":
+            trace = folder / (mode + "-stages.npz")
+            if file_hash(trace) != meta["trace_sha256"]:
+                raise ValueError("changed offset target")
+            with np.load(trace, allow_pickle=False) as data:
+                goals["own"] = data["own"]
+        report = check(v, file, goals, scale, trace_file)
     total = perf_counter() - start
     warm_s = meta["warm_s"] if "warm_s" in meta else load(folder / "warm.json")["elapsed_s"]
     report.update(method=mode, scale=scale, dataset=record["dataset"], split=record["split"], group=record["group"],

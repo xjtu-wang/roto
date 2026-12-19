@@ -75,3 +75,25 @@ def test_horizontal_world_translation_is_common(scaled):
         np.testing.assert_allclose(target.ends, original[name].ends + shift, atol=1e-10)
         np.testing.assert_allclose(target.motion.source.targets, original[name].motion.source.targets + shift,
                                    atol=1e-10)
+
+
+def test_shoulder_only_and_bilateral_velocity_projection(scaled):
+    from roto.retarget import Solver, SqpConfig, problem_from_source
+    from roto.scale.seed import feasible
+    from roto.scale.targets import without_base_offset
+
+    robot, motion = scaled
+    b = construct(motion, robot)["team"]
+    new = without_base_offset(motion, robot, b)
+    np.testing.assert_array_equal(b.xyz[:, :9], new.xyz[:, :9])
+    np.testing.assert_allclose(new.xyz[:, 20:22] - new.xyz[:, 16:18], b.xyz[:, 20:22] - b.xyz[:, 16:18])
+    p = motion.joints / motion.meta["scale"]
+    np.testing.assert_allclose(new.xyz[:, 16] - new.xyz[:, 7], .77 * (p[:, 16] - p[:, 7]))
+    sv = Solver(problem_from_source(b.motion.source, robot), SqpConfig())
+    q = np.tile(robot.bind_qpos, (8, 1))
+    q[:, 7:] = np.random.default_rng(24).uniform(sv.hinge_lo, sv.hinge_hi, size=(len(q), 29))
+    h = feasible(sv, q)[:, 7:]
+    assert sv.velocity_violation(np.diff(h, axis=0)).max() < 1e-8
+    assert sv.tendon_violation(h).max(initial=0.) < 1e-8
+    assert sv.limit_violation(h).max() < 1e-8
+    np.testing.assert_allclose(h, feasible(sv, q[::-1])[::-1, 7:], atol=1e-9)

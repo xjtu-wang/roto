@@ -152,3 +152,23 @@ def construct(motion, robot):
         # The original joints and frames remain available as the common evidence for all three solves.
         result[name] = Mapping(name, replace(motion, source=source), y, rot, info)
     return result
+
+
+def without_base_offset(motion, robot, team):
+    """Counterfactual only. Remove the pelvis-reference correction from the entire upper-body target.
+
+    Preserve the floor term, lower body, pose, normals and the original team arm vectors.
+    """
+    if team.name != "team":
+        raise ValueError("the shoulder ablation starts from the team scale")
+    p = motion.joints / motion.meta["scale"]
+    y = team.xyz.copy()
+    correction = y[:, 0] - (y[:, 7] - .77 * (p[:, 7] - p[:, 0]))
+    y[:, 16:22] -= correction[:, None]
+    y[:, 9] -= correction
+    parts = np.array([segment_id(b) for b in robot.slots["body_names"]])
+    source = team.motion.source
+    targets = source.targets.copy()
+    targets[:, (parts == 9) | (parts >= 16)] -= correction[:, None]
+    return Mapping("offset", replace(team.motion, source=replace(source, targets=targets)), y, team.rot,
+                   dict(team.info, removed=np.median(correction, axis=0)))
