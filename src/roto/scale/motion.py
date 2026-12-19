@@ -1,5 +1,5 @@
 """Whole-motion improvements on G1 scale targets, sharing ROTO's kinematics and hard constraints."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -115,3 +115,19 @@ COSTS = {
     "steady": MotionCost(Weights(10000., 18000., stance_xy=3600., stance_z=30000.,
                                  smoothness=7., root_smoothness=3.), .05, 550., 4200.),
 }
+
+
+def ablations(cost):
+    """Remove one term at a time, leaving the measured seed, clock, references and SQP budget unchanged."""
+    w = cost.tracking
+    return {
+        "velocity": replace(cost, horizon_s=0.),
+        "direction": replace(cost, direction=0.),
+        "proximity": replace(cost, proximity=0.),
+        "support": replace(cost, tracking=replace(w, stance_xy=0., stance_z=0.)),
+        "smoothing": replace(cost, tracking=replace(w, smoothness=1., root_smoothness=1.)),
+    }
+
+
+for _name, _value in list(COSTS.items()):
+    COSTS.update({_name + "-no-" + k: v for k, v in ablations(_value).items()})

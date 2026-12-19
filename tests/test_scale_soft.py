@@ -47,3 +47,35 @@ def test_frame_merit_and_directional_derivative(tmp_path):
         return a.point + a.normal
 
     np.testing.assert_allclose((cost(1e-6) - cost(-1e-6)) / 2e-6, fr.g @ dx[0], rtol=1e-7, atol=1e-8)
+
+
+def test_centered_solver_removes_only_translation(tmp_path):
+    from roto.scale.soft import CenteredSolver
+    path = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
+    r = load_robot("unitree_g1")
+    record = dict(dataset="boneseed", path=path.name, sha256=file_hash(path), id="test", scene="flat")
+    human = read(record, tmp_path, r, rig=conftest.RIG, realtime_fps=30.)
+    team = construct(human, r)["team"]
+    a = SoftSolver(r, team, Weights(12000., 24000.))
+    b = CenteredSolver(r, team, Weights(12000., 24000.))
+    q = r.bind_qpos.copy()
+    q[2] = .8
+    f, g = a.frame(0, q, True), b.frame(0, q, True)
+    assert f.normal == g.normal and np.array_equal(f.J_s, g.J_s)
+    np.testing.assert_array_equal(f.dist, g.dist)
+    np.testing.assert_array_equal(f.gp.d, g.gp.d)
+    reductions = np.zeros(1 + a.nv + a.nv**2)
+    weights = np.zeros(len(a.body_names))
+    weights[a.wmask] = a.w_slot
+    for body in a.end_bodies:
+        idx = a.slot_bid == body
+        w = weights[idx]
+        err, J = f.p_s[idx] - a.targets[0, idx], f.J_s[idx]
+        for sign in [1., -1.]:
+            e2, j2 = err.reshape(-1), J.reshape(-1, a.nv)
+            c = sign * np.repeat(w, 3)
+            reductions += np.r_[.5 * (c @ (e2*e2)), j2.T @ (c*e2), (j2.T @ (c[:, None]*j2)).ravel()]
+            err = err - np.average(err, axis=0, weights=w)
+            J = J - np.average(J, axis=0, weights=w)
+    np.testing.assert_allclose(np.r_[f.point-g.point, f.g-g.g, (f.H-g.H).ravel()], reductions, atol=1e-9)
+    assert np.linalg.eigvalsh(g.H).min() > -1e-7

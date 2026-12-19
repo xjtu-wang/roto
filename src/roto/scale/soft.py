@@ -96,3 +96,34 @@ class SoftSolver(Solver):
                 fr.g += rows.T @ (c * r)
                 fr.H += rows.T @ (c[:, None] * rows)
         return fr
+
+
+class CenteredSolver(SoftSolver):
+    """Subtract exactly the translation component of each of four endpoint patches.
+
+    sum w_i ||e_i - mean_w(e)||² = sum w_i ||e_i||² - sum(w_i) ||mean_w(e)||².
+    The same identity applies to the Jacobian and the cross term. Keep normals, contact rows, pose
+    measurements, direct joint terms, geometry and all remaining slots unchanged.
+    """
+    def __init__(self, robot, mapping, weights, **kwargs):
+        super().__init__(robot, mapping, weights, **kwargs)
+        weights_all = np.zeros(len(self.body_names))
+        weights_all[self.wmask] = self.w_slot
+        select = self.slot_bid[None] == self.end_bodies[:, None]
+        self.patch_ids = np.flatnonzero(select.any(0) & self.wmask)
+        weighted = (select * weights_all)[:, self.patch_ids]
+        mass = weighted.sum(1)
+        if np.any(mass <= 0.):
+            raise ValueError("empty or unweighted G1 endpoint patch")
+        self.reduce = weighted / np.sqrt(mass[:, None])
+
+    def frame(self, t, qt, with_jac, coll_cutoff=collision.DISTMAX):
+        fr = super().frame(t, qt, with_jac, coll_cutoff)
+        idx = self.patch_ids
+        e = (self.reduce @ (fr.p_s[idx] - self.targets[t, idx])).ravel()
+        fr.point -= .5 * float(e @ e)
+        if with_jac:
+            J = (self.reduce @ fr.J_s[idx].reshape(len(idx), -1)).reshape(-1, self.nv)
+            fr.g -= J.T @ e
+            fr.H -= J.T @ J
+        return fr

@@ -15,13 +15,15 @@ from ..quality.files import dump, export, load
 from ..quality.source import Motion, file_hash, read
 from ..retarget import Solver, SqpConfig, load_robot, problem_from_source, warm
 from ..retarget.clip import versions, write_npz
-from .soft import SoftSolver, Weights
+from .soft import CenteredSolver, SoftSolver, Weights
 from .targets import SCALES, construct
 
 PRESETS = {
     "plain": Weights(),
     "moderate": Weights(3000., 6000.),
     "firm": Weights(12000., 24000.),
+    "center": Weights(12000., 24000.),
+    "quadratic": Weights(12000., 24000., floor=1.),
     "strong": Weights(40000., 80000.),
     "stance": Weights(12000., 24000., stance_xy=3200., stance_z=16000., smoothness=2.),
 }
@@ -76,7 +78,8 @@ def run_job(root, record, scale, mode, args):
     if mode == "plain":
         sv = Solver(problem_from_source(plan.motion.source, r), SqpConfig(max_iter=args.iterations))
     else:
-        sv = SoftSolver(r, plan, w, human=m, max_iter=args.iterations)
+        cls = CenteredSolver if mode == "center" else SoftSolver
+        sv = cls(r, plan, w, human=m, max_iter=args.iterations)
     q, info = sv.refine(q0)
     seconds = time.perf_counter() - start
     stamp = dict(id=record["id"], method=mode, scale=scale, weights=asdict(w), config=info["config"],
