@@ -152,3 +152,24 @@ def test_velocity_control_matches_local_quadratic_gradient(shoulder, tmp_path):
         if sign < 0:
             low = loss
     assert (loss - low) / 2.e-6 == pytest.approx(-(m @ d.ravel()) @ (target * weight), abs=1.e-6)
+
+
+def test_bend_uses_landmarks_in_each_column():
+    from types import SimpleNamespace
+
+    pytest.importorskip("PIL")
+    from roto.quality.diagnose import signal_data
+
+    straight = np.array([[0., 0., 0.], [0., 1., 0.], [0., 2., 0.]])
+    x = np.zeros((2, 22, 3))
+    x[:, [17, 19, 21]] = straight
+    folded = straight.copy()
+    folded[2] = [1., 1., 0.]
+
+    def points(pose):
+        def body_points():
+            return [None] * 3 + [np.tile(p, (2, 2, 1)) for p in pose]
+        return SimpleNamespace(evidence=None, body_points=body_points)
+
+    data = signal_data(SimpleNamespace(joints=x), points(folded), points(straight), "right_bend", 0)
+    np.testing.assert_allclose(data["values"], [[0., 0.], [90., 90.], [0., 0.]])

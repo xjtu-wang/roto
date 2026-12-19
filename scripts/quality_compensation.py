@@ -35,19 +35,19 @@ def job(params):
     original = check_record(v, source, baseline)
     pad = round(.57 * v.fps)
     a, b = max(0, event["start"] - pad), min(len(v.t) - 1, event["stop"] + pad)
-    base = dict(id=name, event=event["id"], part=part, peak=event["peak"], first=a, last=b)
+    base = dict(id=name, event=event["id"], part=part, peak=event["peak"], first=a, last=b, protect=args.protect)
     before = arm_metrics(v, event, a, b)
     screened = slow_arm(v, event)
     records = [dict(**base, method="v0", screened=screened, **before)]
     if not screened:
         return records
     meta = dict(versions=versions(v.robot), mode="diagnostic", parent_sha256=original["export_sha256"],
-                policy=cfg.fingerprint, window=[a, b], target=event["id"])
+                policy=cfg.fingerprint, window=[a, b], target=event["id"], protect=args.protect)
     t0 = time.perf_counter()
     for weight in args.weights:
         start = time.perf_counter()
         file = d / f"weight-{weight:g}.npz"
-        ref = Refiner(v, original, a, b, Modules(geometry=True))
+        ref = Refiner(v, original, a, b, Modules(geometry=True, endpoints=args.protect, relations=args.protect))
         ref.tasks = ArmTasks(ref, original, part, weight)
         q, history = ref.solve(max_iter=10, deadline=t0 + args.seconds)
         if time.perf_counter() >= t0 + args.seconds:
@@ -77,6 +77,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=120., help="per isolated event, all three candidates")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--weights", type=float, nargs="+", default=[0., 12., 24.])
+    parser.add_argument("--protect", action="store_true", help="add the existing endpoint and relation terms")
     args = parser.parse_args()
     cfg = lock_policy(args.audit)
     events = [e for f in sorted(args.audit.glob("*/v0.json")) for e in load(f)["events"] if e["kind"] == "branch"]

@@ -1,5 +1,6 @@
 """Render a matched event, its measured curve, source and robot coordinates, and the nearby selection history."""
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,15 @@ def signal_data(motion, before, after, measure, anchor):
     evidence = before.evidence
     pair = (before, after)
     result = dict(unit="mm", title=measure.replace("_", " ").upper())
-    if measure == "hands":
+    if measure.endswith("_bend"):
+        # The same three landmarks on each skeleton. Zero means geometrically straight.
+        f = SIDES.index(measure.split("_", 1)[0])
+        points = [motion.joints[:, [16 + f, 18 + f, 20 + f]]]
+        points.extend(np.stack([p[:, f] for p in v.body_points()[3:]], axis=1) for v in pair)
+        u, w = np.diff(np.stack(points), axis=2).transpose(2, 0, 1, 3)
+        angles = np.arctan2(np.linalg.norm(np.cross(u, w), axis=-1), (u * w).sum(-1))
+        result.update(values=np.rad2deg(angles), unit="deg", title=SIDES[f].upper() + " ELBOW BEND")
+    elif measure == "hands":
         human = evidence.pairs["hands"][0]
         gaps = [pair_distances(v.r.slots, v.robot)["hands"][0] for v in pair]
         result.update(values=1000. * np.stack([human, *gaps]), title="HAND PATCH GAP")
@@ -88,7 +97,8 @@ def main():
     for field in ("inputs", "runs", "audit", "clip", "out"):
         p.add_argument(field, type=str if field == "clip" else Path)
     p.add_argument("--repairs", type=Path)
-    p.add_argument("--after", choices=("v1a", "v1b", "targeted", "continue"), default="targeted")
+    p.add_argument("--after", choices=("v1a", "v1b", "targeted", "continue", "trial"), default="targeted")
+    p.add_argument("--trial", type=Path, help="isolated V0 ablation with a matching replay JSON")
     p.add_argument("--peak", required=True, type=int)
     p.add_argument("--anchor", type=int, default=0, help="first frame of the contact for a drift curve")
     p.add_argument("--seconds", type=float, default=1.)
@@ -109,7 +119,19 @@ def main():
     v, w = [Verifier(geo.robot, motion, cfg, geo) for _ in range(2)]
     before = check_record(v, first, load(audit / "v0.json"))
     log = None
-    if args.after in ("v1a", "v1b"):
+    if args.after == "trial":
+        if args.trial is None:
+            p.error("--trial is required for a diagnostic export")
+        label, last = "v0", args.trial
+        doc = load(last.with_suffix(".json"))
+        expected = doc.get("record", doc)
+        with np.load(last, allow_pickle=False) as z:
+            info = json.loads(str(z["info"]))
+        if info.get("parent_sha256") != before["export_sha256"]:
+            p.error("the diagnostic must start from the same V0 export")
+        log = dict(attempts=[dict(first=info["window"][0], last=info["window"][1], config=info,
+                                  result=doc.get("result"), history=doc.get("history"))])
+    elif args.after in ("v1a", "v1b"):
         label = args.after
         last = folder / (label + ".npz")
         expected = load(audit / (label + ".json"))
