@@ -6,6 +6,7 @@ import subprocess
 import sys
 from dataclasses import replace
 
+import mujoco
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
@@ -189,7 +190,8 @@ def test_swivel_fk_and_chart_never_connect_a_missing_run(scene):
 
 def test_batch_paths_and_item_override(tmp_path, monkeypatch):
     jobs = [dict(human="input.npz", first="left.npz", second="right.npz", out="clips/A", start=3, stop=9),
-            dict(human="input.npz", first="left.npz", second="right.npz", out="clips/B", view="top", metric="overlap")]
+            dict(human="input.npz", first="left.npz", second="right.npz", out="clips/B", view="top", metric="overlap",
+                 follow=False)]
     path = tmp_path/"jobs.json"
     path.write_text(json.dumps(jobs))
     calls = []
@@ -197,11 +199,77 @@ def test_batch_paths_and_item_override(tmp_path, monkeypatch):
         calls.append(kwargs)
         return {"frames": {}}
     monkeypatch.setattr(entry, "render", record)
-    monkeypatch.setattr(sys, "argv", ["render", "--batch", str(path), "--view", "side", "--metric", "left_upper"])
+    monkeypatch.setattr(sys, "argv", ["render", "--batch", str(path), "--view", "side", "--metric", "left_upper",
+                                      "--follow"])
     entry.main()
     assert len(calls) == 2 and calls[0]["out"] == tmp_path/"clips/A"
     assert calls[0]["view"] == "side" and calls[0]["metric"] == "left_upper"
     assert calls[1]["view"] == "top" and calls[1]["metric"] == "overlap"
+    assert calls[0]["follow"] and not calls[1]["follow"]
+
+
+def panel(scene, shift, *, drift=0.):
+    robot, m, b, q = scene
+    p = entry._Panels.__new__(entry._Panels)
+    p.model = kin.load_model(robot.model_path)
+    p.data = mujoco.MjData(p.model)
+    p.model.vis.global_.fovy = 23.
+    p.start, p.stop, p.w, p.h, p.heading, p.signal = 1, 8, 360, 288, 20., None
+    p.base = (m.joints+shift[:, None])[p.start:p.stop]
+    p.poses = [b.copy(), q.copy()]
+    for x in p.poses:
+        x[:, :3] += shift
+    p.poses[0][-2, 0] += drift
+    return p
+
+
+@pytest.mark.parametrize("view", ["front", "side", "top", "feet"])
+def test_follow_preserves_scale_across_long_translation_and_fits_both_exports(scene, view):
+    shift = np.linspace([4., 7., 0.], [14., -11., 0.], 9)
+    moving = panel(scene, shift)
+    static = panel(scene, np.zeros_like(shift))
+    stationary = static.fix(view, None, follow=True)
+    original = moving.base.copy()
+    fixed = moving.fix(view, None)
+    assert moving.lookat is None
+    first = moving.fix(view, None, follow=True)
+    assert first[3] < fixed[3]/3.
+    np.testing.assert_allclose(first[3:], stationary[3:], atol=1.e-10)
+    np.testing.assert_allclose(moving.lookat-shift[1:8], static.lookat, atol=1.e-10)
+    np.testing.assert_allclose(moving.lookat[0], first[:3])
+    np.testing.assert_array_equal(moving.base, original)
+    # A candidate that drifts independently must remain visible, without its own private camera.
+    drifted = panel(scene, shift, drift=9.)
+    larger = drifted.fix(view, None, follow=True)
+    assert larger[3] > first[3]
+    np.testing.assert_allclose(np.diff(drifted.lookat, axis=0), np.diff(moving.lookat, axis=0))
+
+
+def test_follow_camera_never_reorients_or_cancels_vertical_jumps(scene, monkeypatch):
+    shift = np.linspace([0., 0., 0.], [1., 2., .5], 9)
+    p = panel(scene, shift)
+    initial = [3., 4., .72, 5.1, 226., -14.]
+    assert p.fix("side", initial, follow=True) == initial
+    p.fonts = [ImageFont.load_default()]*5
+    calls = []
+
+    def capture(self, t, view):
+        c = self.camera(view)
+        calls.append([*c.lookat, c.distance, c.azimuth, c.elevation])
+        return Image.new("RGB", (1080, 484))
+
+    monkeypatch.setattr(entry.Panels, "frame", capture)
+    schedule = [1, 7, 2, 7]
+    for t in schedule:
+        p.frame(t, "side")
+    expected = np.tile(initial, (len(schedule), 1))
+    expected[:, :2] += shift[schedule, :2]-shift[1, :2]
+    np.testing.assert_allclose(calls, expected)
+    # The original fixed mode, including explicit camera overrides, remains unchanged.
+    p.fix("side", initial)
+    for t in schedule:
+        p.frame(t, "side")
+    np.testing.assert_allclose(calls[-len(schedule):], np.tile(initial, (len(schedule), 1)))
 
 
 def test_reject_misaligned_exports_before_rendering(tmp_path, scene):
@@ -267,3 +335,49 @@ def test_headless_encode_decode_at_both_speeds(tmp_path, scene, metric):
     assert entry.render(*files, labels=job["labels"], size=job["size"], metric=metric) == key
     with pytest.raises(FileExistsError):
         entry.render(*files, labels=job["labels"], size=job["size"], metric="left_upper")
+
+
+@pytest.mark.skipif(os.environ.get("MUJOCO_GL") not in ("egl", "osmesa") or not shutil.which("ffmpeg"),
+                    reason="set a headless backend to test following video output")
+def test_headless_follow_persists_camera_path_and_world_grid(tmp_path, scene, monkeypatch):
+    from roto.quality import render as base
+
+    robot, m, b, q = scene
+    shift = np.linspace([-.15, .3, 0.], [.95, 1.4, .08], 9)
+    motion = replace(m, joints=m.joints+shift[:, None])
+    motion.save(tmp_path/"source.npz")
+    shots, centers = [], []
+    for name, x in (("one", b), ("two", q)):
+        x = x.copy()
+        x[:, :3] += shift
+        export(tmp_path/(name+".npz"), x, motion, robot, {})
+    original = base.floor
+
+    def floor(world, center):
+        centers.append(center.copy())
+        first = world.ngeom
+        original(world, center)
+        # Each tile stays anchored to world metre boundaries, even as the camera crosses a tile edge.
+        shots.append(world.geoms[first].pos[:2].copy())
+
+    monkeypatch.setattr(base, "floor", floor)
+    args = [tmp_path/name for name in ("source.npz", "one.npz", "two.npz", "film")]
+    options = dict(size=(360, 288), start=1, stop=7, view="side", follow=True)
+    result = entry.render(*args, **options)
+    assert result["config"]["follow"] and "camera.npz" in result["files"]
+    assert result["frames"] == {"normal": [1, 5], "quarter": list(range(1, 8))}
+    with np.load(args[-1]/"camera.npz") as z:
+        np.testing.assert_array_equal(z["frames"], np.arange(1, 8))
+        np.testing.assert_array_equal(z["time"], motion.time[1:8])
+        np.testing.assert_array_equal(z["source_frame"], motion.source_frame[1:8])
+        np.testing.assert_allclose(z["lookat"][:, :2]-z["lookat"][0, :2], shift[1:8, :2]-shift[1, :2])
+        np.testing.assert_allclose(z["lookat"][:, 2], result["camera"][2])
+        np.testing.assert_allclose(centers, z["lookat"].repeat(3, axis=0))
+        np.testing.assert_allclose(shots, np.round(np.asarray(centers)[:, :2]))
+        assert len(np.unique(shots, axis=0)) > 1
+        assert [float(z[k]) for k in ("distance", "azimuth", "elevation")] == result["camera"][3:]
+    assert entry.render(*args, **options) == result
+    with pytest.raises(FileExistsError):
+        entry.render(*args, **dict(options, follow=False))
+    with pytest.raises(ValueError, match="boolean"):
+        entry.render(*args, **dict(options, follow="False"))

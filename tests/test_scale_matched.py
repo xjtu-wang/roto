@@ -53,6 +53,12 @@ def test_all_and_sensitivity_match_existing_common_reference_filters():
     assert [subset[s]["both"] for s in ("0", "2", "5")] == [2, 3, 4]
     assert subset["0"]["wrist"] == subset["0"]["ankle"] == 3
     assert subset["0"]["ids"] == ["rec-0", "rec-5"]
+    both = result["symmetric"]
+    assert both["ids"] == ["rec-0"] and both["eligible"] == 6
+    assert both["baseline_in_band"] == 3 and both["candidate_in_band"] == 1
+    assert both["baseline_in_band_screened"] == 2 and both["candidate_in_band_screened"] == 1
+    assert both["totals"]["baseline_screened"] == 0 and both["totals"]["candidate_screened"] == 1
+    assert {r["clip"] for r in ledger if r["symmetric"]} == {"rec-0"}
     assert subset["0"]["fraction"] == pytest.approx(1/3)
     assert subset["2"]["totals"]["candidate_passed"] == 2
     assert subset["2"]["totals"]["candidate_screened"] == 1
@@ -137,7 +143,8 @@ def test_command_and_auditable_ledgers(tmp_path):
     info = load(out/"matched.json")
     assert file_hash(src) == info["summary_sha256"] == original
     assert info["seed"] == 23
-    for name, length in (("coverage", 18), ("all", len(matched.MEASURES)), ("sensitivity", 3*len(matched.MEASURES))):
+    for name, length in (("coverage", 18), ("all", len(matched.MEASURES)), ("symmetric", len(matched.MEASURES)),
+                         ("sensitivity", 3*len(matched.MEASURES))):
         with (out/(name+".csv")).open(encoding="utf-8-sig") as file:
             rows = list(csv.DictReader(file))
         assert len(rows) == length and all(r["method"] == TRIAL for r in rows)

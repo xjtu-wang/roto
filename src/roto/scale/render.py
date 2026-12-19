@@ -1,4 +1,4 @@
-"""Render a fixed, synchronized human/G1/G1 window on the original 120 Hz study clock.
+"""Render a synchronized human/G1/G1 window on the original 120 Hz study clock.
 
 MUJOCO_GL=egl python -m roto.scale.render human.npz a.npz b.npz video --start 216 --stop 324 \
     --labels DAMPED ARC --view front --metric left_upper
@@ -19,6 +19,8 @@ Gaps mark unobservable samples. metric.npz includes both valid and strict visibi
 left_twist and right_twist accumulate signed chest-relative arm rotation in degrees from the window start.
 left_knee and right_knee compare human hip-knee-ankle bend with the signed G1 hinge in degrees.
 G1's landmark angle is nonzero at neutral, so only the hinge reliably shows negative joint angles.
+--follow translates all three cameras by the human pelvis XY displacement. Orientation, distance
+and world grid stay fixed. A manual --camera specifies the first frame. The default camera is static.
 """
 import argparse
 import json
@@ -174,14 +176,21 @@ def signal(human, robot, poses, metric, start, stop=None):
 
 
 class _Panels(Panels):
-    """The existing three-column renderer, with one camera shared across frames and playback rates."""
-    def fix(self, view, camera):
+    """One camera per physical instant, shared across the three columns and both playback rates."""
+    def fix(self, view, camera, *, follow=False):
         self.fixed = super().camera(view)
+        self.lookat = None
         if camera is not None:
             if len(camera) != 6 or not np.isfinite(camera).all() or camera[3] <= 0:
                 raise ValueError("camera requires lookat XYZ, distance, azimuth and elevation")
             self.fixed.lookat[:] = camera[:3]
             self.fixed.distance, self.fixed.azimuth, self.fixed.elevation = camera[3:]
+        if follow:
+            offsets = np.zeros((len(self.base), 3))
+            offsets[:, :2] = self.base[:, 0, :2]-self.base[0, 0, :2]
+            if camera is None:
+                self._fit_follow(view, offsets)
+            self.lookat = self.fixed.lookat+offsets
         if self.signal:
             values = self.signal["values"][:, self.start:self.stop]
             lo, hi = (0., 180.) if "valid" in self.signal else self.limits
@@ -191,8 +200,58 @@ class _Panels(Panels):
         c = self.fixed
         return [*c.lookat.tolist(), c.distance, c.azimuth, c.elevation]
 
+    def _fit_follow(self, view, offsets):
+        """Fit the whole window once in translating coordinates, including drift in either G1 export."""
+        feet = view == "feet"
+        points = [self.base[:, [7, 8, 10, 11]] if feet else self.base]
+        if feet:
+            soles = sole_samples(load_robot("unitree_g1"))
+            ids = [self.model.body(s+"_ankle_roll_link").id for s in SIDES]
+        for q in self.poses:
+            positions = []
+            for pose in q[self.start:self.stop]:
+                kin.forward(self.model, self.data, pose)
+                if feet:
+                    axes = self.data.xmat[ids].reshape(2, 3, 3)
+                    p = self.data.xpos[ids, None]+soles @ axes.transpose(0, 2, 1)
+                    positions.append(p.reshape(-1, 3))
+                else:
+                    positions.append(self.data.xpos[1:].copy())  # never include the fixed world body
+            points.append(np.stack(positions))
+        cloud = (np.concatenate(points, axis=1)-offsets[:, None]).reshape(-1, 3)
+        lo, hi = cloud.min(0), cloud.max(0)
+        lo[2] = min(lo[2], 0.)
+        hi[2] += .08 if feet else .18
+        cam = self.fixed
+        cam.lookat[:] = .5*(lo+hi)
+        # Project the moving cloud onto the fixed camera axes. Include depth so a near hand or
+        # foot is still in view. Using the world-space run length would shrink every frame.
+        a, e = np.deg2rad([cam.azimuth, cam.elevation])
+        front = np.array([np.cos(a)*np.cos(e), np.sin(a)*np.cos(e), np.sin(e)])
+        right = np.array([np.sin(a), -np.cos(a), 0.])
+        up = np.cross(right, front)
+        relative = cloud-cam.lookat
+        pad = .09 if feet else .16
+        span = np.maximum((np.abs(relative @ right)+pad)*self.h/self.w, np.abs(relative @ up)+pad)
+        tangent = np.tan(np.deg2rad(self.model.vis.global_.fovy/2))
+        cam.distance = max((.34 if feet else .88)/tangent, np.max(span/tangent-relative @ front))
+
     def camera(self, view):
         return self.fixed
+
+    def frame(self, t, view):
+        if self.lookat is not None:
+            self.fixed.lookat[:] = self.lookat[t-self.start]
+        image = super().frame(t, view)
+        if self.lookat is not None:
+            # The parent renderer anchors the 20 cm floor lines to integral world metres.
+            draw = ImageDraw.Draw(image)
+            y = image.height-35
+            text = "FOLLOW CAMERA     0.20 m GRID     30 fps"
+            x = image.width-16
+            draw.rectangle((x-draw.textlength(text, self.fonts[1])-5, y-2, x+2, y+23), fill=NAVY)
+            draw.text((x, y), text, "#BBD0DA", self.fonts[1], anchor="ra")
+        return image
 
     def chart(self, draw, i, t):
         if "valid" in self.signal:
@@ -282,7 +341,7 @@ def _encode(panels, indices, folder, view):
 
 
 def render(human, first, second, out, *, start=0, stop=None, view="front", labels=None, metric=None, speed="both",
-           size=(480, 512), camera=None):
+           size=(480, 512), camera=None, follow=False):
     """Write 30 fps MP4s, one preview and a replay key. The optional curve is also saved at 120 Hz."""
     human, first, second, out = map(Path, (human, first, second, out))
     motion = Motion.load(human)
@@ -301,10 +360,14 @@ def render(human, first, second, out, *, start=0, stop=None, view="front", label
     labels = list(labels)
     if metric is not None and metric not in METRICS:
         raise ValueError("unknown curve")
+    if not isinstance(follow, bool):
+        raise ValueError("follow must be a boolean")
     inputs = [human, first, second]
     config = dict(paths=[str(p.resolve()) for p in inputs], hashes=[file_hash(p) for p in inputs],
                   start=start, stop=stop, labels=labels, view=view, metric=metric, speed=speed, size=list(size),
                   camera=list(camera) if camera is not None else None)
+    if follow:
+        config["follow"] = True  # static films retain their existing replay keys
     key = out/"key.json"
     if key.exists():
         prior = json.loads(key.read_text())
@@ -322,8 +385,13 @@ def render(human, first, second, out, *, start=0, stop=None, view="front", label
         folder = Path(work)
         panels = _Panels(motion, inputs[1:], start, stop+1, size, labels, trace)
         try:
-            fixed = panels.fix(view, camera)
+            fixed = panels.fix(view, camera, follow=follow)
             preview = _encode(panels, indices, folder, view)
+            if follow:
+                frames = np.arange(start, stop+1)
+                write_npz(folder/"camera.npz", frames=frames, time=motion.time[frames],
+                          source_frame=motion.source_frame[frames], lookat=panels.lookat,
+                          distance=fixed[3], azimuth=fixed[4], elevation=fixed[5])
         finally:
             panels.close()
         if trace:
@@ -353,6 +421,7 @@ def main():
     p.add_argument("--labels", nargs=2)
     p.add_argument("--size", type=int, nargs=2, default=(480, 512))
     p.add_argument("--camera", type=float, nargs=6, metavar=("X", "Y", "Z", "DIST", "AZ", "EL"))
+    p.add_argument("--follow", action="store_true", help="follow human pelvis XY with one common camera")
     p.add_argument("--metric", choices=METRICS)
     p.add_argument("--speed", choices=(*STRIDES, "both"), default="both")
     args = vars(p.parse_args())

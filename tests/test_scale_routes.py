@@ -114,6 +114,7 @@ def test_refinement_preserves_the_same_pose_bank_and_start(tmp_path):
         study.task(rec, scale, "warm", args)
     reference.run(rec, args, "team")
     routes.make(rec, args)
+    assert routes.make(rec, args)["reused"]
     root = args.out/"tiny"/"team"
     original = file_hash(root/"bank.npz")
     for mode in ("full-whole", "full-dp"):
@@ -133,3 +134,10 @@ def test_refinement_preserves_the_same_pose_bank_and_start(tmp_path):
         (root/(method+"-stages.npz")).write_bytes(b"damaged")
         with pytest.raises(FileExistsError):
             routes.solve(rec, mode, args)
+    bank = load(root/"bank.json")
+    bank["seed_hashes"]["r3/initial"] = "0"*64
+    (root/"bank.json").write_text(json.dumps(bank))
+    with pytest.raises(ValueError, match="source changed"):
+        routes.make(rec, args)
+    with pytest.raises(ValueError, match="source changed"):
+        routes.solve(rec, "guide-whole", args)

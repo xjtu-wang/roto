@@ -204,6 +204,17 @@ def origin(record, args):
                       weights=asdict(PRESETS["firm"]), scale="team")
 
 
+def verify_sources(root, meta):
+    """Check even unselected starts. A bank is paired by its actual input files, not just its recording."""
+    expected = [*SOURCES, *(f"{i}/{a}" for i, a in FAN)]
+    if meta["names"] != expected or set(meta["seed_hashes"]) != set(SOURCES):
+        raise ValueError("candidate bank composition changed")
+    for name in SOURCES:
+        _, digest, _ = load_path(root, name)
+        if digest != meta["seed_hashes"][name]:
+            raise ValueError(f"candidate bank source changed: {name}")
+
+
 def make(record, args):
     root, key = origin(record, args)
     folder = root / "team"
@@ -212,6 +223,7 @@ def make(record, args):
         info = load(meta)
         if any(info.get(k) != v for k, v in key.items()) or file_hash(archive) != info["sha256"]:
             raise FileExistsError("different bank")
+        verify_sources(root, info)
         return dict(clip=record["id"], reused=True)
     m, r = input_motion(root), robot()
     plans = construct(m, r)
@@ -230,6 +242,7 @@ def solve(record, mode, args):
     if (meta["sha256"] != file_hash(archive) or meta["source_hash"] != key["source_hash"]
             or meta["input_record"] != record or meta["weights"] != key["weights"]):
         raise ValueError("candidate bank mismatch")
+    verify_sources(root, meta)
     label = ("rescore-" if args.narrow else "bank-") + mode
     profile = getattr(args, "profile", None)
     if profile:

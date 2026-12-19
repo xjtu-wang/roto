@@ -108,12 +108,20 @@ def _compare(reference, method, summary, iterations, seed):
         return paired[key]
 
     all_rows = results(np.ones(len(ids), dtype=bool))
+    # The symmetric stratum uses the same 10 mm band on both outputs. In contrast, the zero-slack
+    # stratum allows a higher value when the corresponding hierarchy endpoint was already above it.
+    eligible = visible.all(axis=1)
+    left = eligible & (base <= 10.).all(axis=1)
+    right = eligible & (trial <= 10.).all(axis=1)
+    symmetric = dict(**results(left & right), ceiling_mm=10., eligible=int(eligible.sum()),
+                     baseline_in_band=int(left.sum()), candidate_in_band=int(right.sum()),
+                     baseline_in_band_screened=int(np.sum(left & (flags[0, :, -1] == 1.))),
+                     candidate_in_band_screened=int(np.sum(right & (flags[1, :, -1] == 1.))))
     sensitivity, coverage = {}, []
     for slack in SLACK_MM:
         limits = np.maximum(10., base)+slack
         within = visible & (trial <= limits)
         both = within.all(axis=1)
-        eligible = visible.all(axis=1)
         subset = results(both)
         fraction = both.sum()/eligible.sum() if eligible.any() else None
         sensitivity[str(slack)] = dict(**subset, slack_mm=slack, eligible=int(eligible.sum()), fraction=fraction,
@@ -123,6 +131,7 @@ def _compare(reference, method, summary, iterations, seed):
         for j, clip in enumerate(ids):
             record = catalog[reference][clip]
             entry = dict(reference=reference, method=method, clip=clip, dataset=record["dataset"], slack_mm=slack,
+                         symmetric=bool(left[j] and right[j]) if eligible[j] else None,
                          both=bool(both[j]) if eligible[j] else None)
             for k, label in enumerate(("wrist", "ankle")):
                 entry.update({f"baseline_{label}_mm": base[j, k], f"candidate_{label}_mm": trial[j, k],
@@ -131,7 +140,7 @@ def _compare(reference, method, summary, iterations, seed):
             for side, array in zip(("baseline", "candidate"), flags):
                 entry.update({f"{side}_{k}": v for k, v in zip(HIGHER, array[j])})
             coverage.append(entry)
-    return dict(all=all_rows, sensitivity=sensitivity), coverage
+    return dict(all=all_rows, symmetric=symmetric, sensitivity=sensitivity), coverage
 
 
 def compare(summary, baseline="team/hierarchy", methods=None, *, iterations=10000, seed=197703):
@@ -157,17 +166,17 @@ def compare(summary, baseline="team/hierarchy", methods=None, *, iterations=1000
 
 
 def _tables(report):
-    main, extra = [], []
+    main, extra, symmetric = [], [], []
     for method, result in report["methods"].items():
-        for entry in [result["all"], *result["sensitivity"].values()]:
+        for entry in [result["all"], result["symmetric"], *result["sensitivity"].values()]:
             cohort = {k: v for k, v in entry.items() if k not in ("paired", "ids", "totals", "n")}
-            rows = extra if "slack_mm" in entry else main
+            rows = extra if "slack_mm" in entry else symmetric if "ceiling_mm" in entry else main
             for name, stat in entry["paired"].items():
                 low, high = stat["ci95"] or (None, None)
                 rows.append(dict(reference=report["baseline"], method=method, total=report["samples"],
                                  subset_n=entry["n"], **cohort, **entry["totals"], measure=name,
                                  **{k: v for k, v in stat.items() if k != "ci95"}, ci95_low=low, ci95_high=high))
-    return main, extra
+    return main, extra, symmetric
 
 
 def main(argv=None):
@@ -182,10 +191,11 @@ def main(argv=None):
     report, coverage = compare(load(args.summary), args.baseline, args.methods,
                                iterations=args.iterations, seed=args.seed)
     report["summary_sha256"] = file_hash(args.summary)
-    all_rows, sensitivity = _tables(report)
+    all_rows, sensitivity, symmetric = _tables(report)
     args.dest.mkdir(parents=True, exist_ok=False)
     csv_file(args.dest/"all.csv", all_rows)
     csv_file(args.dest/"sensitivity.csv", sensitivity)
+    csv_file(args.dest/"symmetric.csv", symmetric)
     csv_file(args.dest/"coverage.csv", coverage)
     dump(args.dest/"matched.json", report)
     for method, item in report["methods"].items():
