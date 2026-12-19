@@ -7,9 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- The optional `quality` dependency group supports G1 motion experiments. Freeze source clocks and slot targets
+  for SOMA BVH, LAFAN1 and AMASS SMPL-X, verify exported motions with fresh FK, and inspect synchronized replays.
+  Targeted repair compares local constrained solves against continuation under the same time cap.
 - `roto.quality.selection` compares a whole IK pass with a second-order search over the same complete poses.
   Both discard infeasible transitions and record disconnected paths.
-
 - `Solver.refine` runs the trajectory SQP from a supplied whole-body warm start. The native IK passes can be
   shared for paired comparisons.
 

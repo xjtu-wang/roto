@@ -1,5 +1,0 @@
-# Optional local SQP and headless diagnostic rendering, installed after uv sync.
-clarabel==0.11.1
-pillow==13.0.0
-glfw==2.11.0
-PyOpenGL==3.1.10
