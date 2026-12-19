@@ -20,7 +20,7 @@ from .motion import COSTS
 from .tables import read_record
 from .targets import SCALES
 
-PROFILE = "bounded"
+PROFILE = "glide"
 PRIMARY = PROFILE+"-lm"
 RETRIES = (PROFILE+"-firm", PROFILE+"-r3-arms")
 CONTROLS = ("plain", "firm", "hierarchy")

@@ -4,6 +4,8 @@ Run one or more recordings through the 29-DoF Unitree G1, inspect exported poses
 and compare spatial mappings and solver variants. The [kinematic quality workflow](kinematic_quality.md)
 remains available with its own sampling clock, surface metrics and initialization controls. Its numerical
 results belong to a separate experiment.
+The [recorded study protocol](../studies/g1-scale/README.md) lists the fixed comparison arms,
+cohorts and selection criteria for the 48-recording evaluation.
 
 ## Run one motion
 
@@ -26,7 +28,8 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
   More samples do not increase capture bandwidth. `--start` and `--count` refer to original samples.
   The SOMA adapter reads a full BVH. AMASS takes SMPL-X stage II records and the corresponding
   `SMPLX_FEMALE.npz`, `SMPLX_MALE.npz` or `SMPLX_NEUTRAL.npz` body file.
-- The default path is `team`. To reproduce all three mappings, pass `--scales native team r3`.
+- The default path uses the `team` mapping with the `glide` profile. The latter optimizes the full
+  pose including both arms. To reproduce all three mappings, pass `--scales native team r3`.
   `--controls` adds three comparison outputs per mapping. `--dense` replays each final pose stream
   at 16 subdivisions per sample interval, plus the hierarchy control if requested.
 - A completed invocation can have unresolved clips. Check `screened.json` and `pending.json`.
@@ -86,6 +89,19 @@ surface-cluster endpoint alarm is retained for diagnostics and excluded from thi
 Whole-motion terms include source-conditioned support anchors, velocity tracking, pelvis and chest
 orientation, wrist and ankle orientation, arm segment vectors, temporal regularization, source peaks,
 joint travel and proximal arm twist. Segment-vector terms also depend on the effective link lengths.
+Within each contiguous contact interval the solver smooths tangential displacement targets with
+a reflected 18 ms Gaussian. The unweighted sum of these displacements is preserved per contact slot.
+Fading confidence, robust loss and conflicting goals can still change the actual displacement.
+The verifier uses the original motion. `glide-no-filter` reproduces the earlier `feet` profile.
+To see a contact error before and after mapping, run `python -m roto.scale.slidecheck RUN DEST
+--methods team/hierarchy team/selected r3/glide-lm`. It uses the original source windows throughout,
+with separate references for source-to-robot, mapped-to-robot and source-to-mapped displacement.
+
+In `phases.csv`, `target_*` always uses the common team scale and `mapped_*` uses the active mapping.
+The three fixed samples (left, top and right) describe the curve at the original event.
+Prominence is remeasured in the same search radius and source window as the verifier. Turns use
+signed excursion. Ratios to a mapped prominence at or below 5 mm, 0.05 m/s or 5 degrees are blank.
+
 Forearm order, projected intersection and separation are distinct measurements. Projected intersections
 refer to the central 12%–95% of each elbow-wrist line in the chest plane. A projected intersection
 does not imply physical contact. Only trusted order windows activate these residuals.
@@ -142,6 +158,8 @@ A failure to meet a descriptive band does not identify an unsafe motion.
   the independent regular check, `clear` additionally requires no local short or long alerts, and
   `screened` additionally requires no strict sustained elbow or knee windows. The archive also
   checks the 16-substep replay whenever `--dense` was enabled.
+- `symmetric.csv` separately limits the description to recordings where **both** methods meet
+  10 mm for both wrist and ankle P95. Its membership can differ from the zero-slack subset.
 - `timePerMin` is summed generation time per minute of motion. `measuredPerMin` adds measured
   candidate and final review and audit time where available. Both use worker time. Neither includes
   data preparation, shared setup, dense verification or scheduling. Use the cold run's
@@ -179,6 +197,21 @@ MUJOCO_GL=egl .venv/bin/python -m roto.scale.render \
 FFmpeg with libx264 and a MuJoCo rendering backend are needed for the film. Start with `normal.mp4`,
 then check `quarter.mp4` and `metric.npz` on the same camera. Human and robot traces share one clock.
 Frame limits include both endpoints. Missing arm-plane measurements leave gaps in the plot.
+Use `--follow` to track just the human pelvis in XY for long locomotion. The same world translation
+applies to all cameras, and the viewing direction, magnification and ground grid stay fixed.
+Available signals include `left_twist` and `right_twist` for signed chest-relative rotation,
+`left_knee` and `right_knee` for human geometric bend and G1 signed hinge angle, and `overlap`
+for the signed crossing margin.
+
+With `--controls`, generate a counterbalanced A/B review sheet and batches using the following commands.
+
+```sh
+"$PY" -m roto.scale.masked "$R" out/anonymous --views front side
+MUJOCO_GL=egl "$PY" -m roto.scale.render --batch out/anonymous/batch-01.json --follow --speed normal
+```
+
+For anonymous viewing use just the video files and blank `ratings.csv`. The JSON files reveal the
+identities. Balance is per dataset. Both views share the assignment.
 
 Review the following channels separately.
 
@@ -218,6 +251,9 @@ and multi-path controls remain separate so they can be measured independently.
     --methods team/hierarchy team/selected "native/$PRIMARY" "r3/$PRIMARY"
 "$PY" -m roto.scale.linkcheck "$R" out/link-sensitivity \
     --methods team/hierarchy team/selected
+"$PY" -m roto.scale.episodes "$R" out/events --label checked \
+    --baseline team/hierarchy --methods team/selected
+"$PY" -m roto.scale.strata out/tables/summary.json out/leg-sizes --run "$R" --methods team/selected
 ```
 
 `doccheck` measures how the same exports fare under the six frame criteria in the R3 description.
@@ -233,6 +269,11 @@ a separately cleaned corpus.
 `linkcheck` holds the points and source evidence fixed and substitutes the terminal yaw link for
 the proximal shoulder or hip rotation in the local detector. Review both newly appearing and missing
 alerts. This substitution does not enter the selection rule.
+
+`episodes` pairs overlapping alerts from the same detector and limb within 75 ms of each peak.
+It first maximizes the number of matches and then minimizes total peak offset. Newly appearing
+and disappearing alerts appear in separate files. `strata` compares the same recordings by
+dataset and absolute discrepancy between the team leg reference and G1 bind leg length.
 
 For a controlled retry study, `roto.scale.continuation` can restart the same solver from the primary
 export. Give it the primary name with `--initial`, its profile with `--cost`, the selection receipt
