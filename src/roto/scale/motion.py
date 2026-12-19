@@ -378,6 +378,10 @@ COSTS["kneepos"] = replace(COSTS["coupled"], knee_position=800.)
 COSTS["leg"] = replace(COSTS["coupled"], leg_segment=400.)
 COSTS["integral-knee"] = replace(COSTS["kneepos"], integral=12.)
 COSTS["integral-leg"] = replace(COSTS["leg"], integral=12.)
+# Test position and orientation compensation separately after enabling leg-vector tracking.
+COSTS["pelvis"] = replace(COSTS["integral-leg"], base=21000.)
+COSTS["attitude"] = replace(COSTS["integral-leg"], pelvis=190., chest=230.)
+COSTS["torso"] = replace(COSTS["attitude"], base=21000.)
 # Control for the exact same hierarchy initialization and 16-step SQP allowance. Use native ROTO
 # weights plus only the direct soft position terms of the combined motion solver.
 COSTS["position"] = MotionCost(Weights(42000., 80000.), horizon_s=0., direction=0., proximity=0.)
