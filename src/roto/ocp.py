@@ -93,7 +93,7 @@ class OcpProblem:
 
     stages: list[Stage]
     c: np.ndarray                     # (T, nv) second differences of the current iterate
-    lam: np.ndarray                   # (nv,) smoothness weights per dof
+    lam: np.ndarray                   # (nv,) per dof, or (T, nv) per frame and dof
     hinge_dof: np.ndarray             # (nh,) dof indices with velocity rows
     delta: float                      # trust region half-width per dof
 
@@ -166,6 +166,8 @@ def _fill(qp, prob: OcpProblem, dims, full: bool) -> None:
     weight."""
     N = len(prob.stages) - 1
     lam = COST_SCALE * prob.lam
+    if lam.shape not in ((prob.nv,), (N + 1, prob.nv)):
+        raise ValueError("smoothness must specify each dof or each frame and dof")
     hinge = np.asarray(prob.hinge_dof, dtype=np.int64)
     for k, (s, (_, nvel, _)) in enumerate(zip(prob.stages, dims)):
         lx, ux, C_hard, l_hard = reachable(s, prob.delta)
@@ -175,7 +177,8 @@ def _fill(qp, prob: OcpProblem, dims, full: bool) -> None:
             E = s.con_C + s.con_D
             Ew = E * curv[:, None]
             contact = (E.T @ Ew, s.con_D.T @ Ew, s.con_D.T @ (s.con_D * curv[:, None]), E.T @ grad, s.con_D.T @ grad)
-        qp.fill_stage(k, full, COST_SCALE, s.H, s.g, lam, prob.c[k] if 0 < k < N else None, contact, lx, ux,
+        weight = lam[k] if lam.ndim == 2 else lam
+        qp.fill_stage(k, full, COST_SCALE, s.H, s.g, weight, prob.c[k] if 0 < k < N else None, contact, lx, ux,
                       hinge if nvel else None, s.vel_lo, s.vel_hi, C_hard, l_hard, s.C_coll, s.l_coll, s.w_coll)
 
 
@@ -190,7 +193,8 @@ def model_decrease(prob: OcpProblem, dq: np.ndarray) -> float:
         m += 0.5 * x @ s.H @ x + s.g @ x
         if 0 < k < N:
             a = prob.c[k] + dq[k + 1] - 2.0 * x + dq[k - 1]
-            m += 0.5 * prob.lam @ (a * a - prob.c[k] * prob.c[k])
+            weight = prob.lam[k] if prob.lam.ndim == 2 else prob.lam
+            m += 0.5 * weight @ (a * a - prob.c[k] * prob.c[k])
         if s.con_C is not None and len(s.con_C):
             a = s.con_C @ x + s.con_D @ dq[k + 1]
             m += 0.5 * s.con_curv @ (a * a) - s.con_grad @ a

@@ -48,3 +48,45 @@ def test_motion_derivative(tmp_path, mode):
 
     predicted = directional(left) - directional(right)
     np.testing.assert_allclose((extra(1e-6) - extra(-1e-6)) / 2e-6, predicted, rtol=1e-6, atol=1e-6)
+
+
+def test_per_frame_weights_in_hp_ipm_match_dense_solution():
+    from roto import ocp
+    n, d = 9, 3
+    rng = np.random.default_rng(872)
+    g = rng.normal(size=(n, d)) * .07
+    c = rng.normal(size=(n, d)) * .02
+    weight = rng.uniform(.01, 3., (n, d))
+    stages = [ocp.Stage(H=np.eye(d), g=row, lb=-np.ones(d), ub=np.ones(d), C_ground=np.empty((0, d)),
+                        l_ground=np.empty(0), C_coll=np.empty((0, d)), l_coll=np.empty(0), w_coll=np.empty(0))
+              for row in g]
+    cache = ocp.HpipmCache()
+    D = np.diff(np.eye(n), 2, axis=0)
+    for lam in (np.ones(d), weight, weight[::-1].copy()):
+        prob = ocp.OcpProblem(stages, c, lam, np.arange(d), .9)
+        result = ocp.solve_step(prob, cache)
+        assert result.status == 0
+        w = np.broadcast_to(lam, (n, d))[1:-1]
+        expected = np.stack([np.linalg.solve(np.eye(n) + D.T @ np.diag(w[:, j]) @ D,
+                                             -g[:, j] - D.T @ (w[:, j]*c[1:-1, j])) for j in range(d)], axis=1)
+        np.testing.assert_allclose(result.dq, expected, atol=1.e-6)
+        delta = .5*np.sum(w*((D@expected+c[1:-1])**2 - c[1:-1]**2)) + np.sum(.5*expected**2 + g*expected)
+        np.testing.assert_allclose(-result.pred, delta, atol=1.e-8)
+
+
+def test_dynamic_smoothing_changes_hinges_only():
+    from roto.scale.counterfactual import known
+    from roto.scale.motion import temporal_weights
+    r = load_robot("unitree_g1")
+    q = np.tile(r.bind_qpos, (120, 1))
+    q[60:, 22] = .75 * np.sin(np.arange(60) * .27)
+    plan = known(r, q)
+    w = temporal_weights(plan.motion, np.ones(35), 4.)
+    np.testing.assert_array_equal(w[:, :6], 1.)
+    np.testing.assert_allclose(w[:25, 21], 5., atol=1.e-3)
+    assert w[85:, 21].max() < 1.1
+    sv = MotionSolver(r, plan, COSTS["match"], human=plan.motion)
+    _, c, terms = sv.assemble(q, .1)
+    assert np.max(sv.temporal[:, :6] - sv.lam[:6]) == 0.
+    assert terms.smooth >= .5*np.sum(sv.temporal * c*c) - 1.e-7
+    assert np.isclose(terms.smooth, sv.evaluate(q).smooth)

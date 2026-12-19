@@ -3,8 +3,9 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .. import collision, kin
-from ..quality.evidence import Evidence, Policy, smooth, unit
+from .. import collision, kin, ocp
+from ..quality.evidence import Evidence, Policy, derivative, smooth, unit
+from ..quality.verify import CHAINS, angle
 from .guard import ENDS, confidence
 from .soft import SoftSolver, Weights, radial
 from .targets import BODIES, LENGTHS
@@ -27,6 +28,8 @@ class MotionCost:
     bend: bool = False
     clearance: float = .010
     shoulder: float = 1.
+    skin: float = 1.
+    adaptive: float = 0.
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -48,10 +51,33 @@ def add_interval(stage, left, right, error, precision):
         stage.con_curv = np.concatenate((stage.con_curv, precision))
 
 
+def temporal_weights(motion, lam, gain):
+    """Strengthen hinge acceleration costs in quiet intervals of each source chain, preserving the root model."""
+    fps = motion.source.fps
+    result = np.broadcast_to(lam, (len(motion.time), len(lam))).copy()
+    if len(motion.time) < 3:
+        return result
+    for hinges, joints in CHAINS.values():
+        v = np.linalg.norm(derivative(motion.joints[:, joints], motion.time), axis=-1).max(1)
+        axes = motion.frames[:, joints]
+        rate = angle(axes[:-1], axes[1:]).max(1) * fps
+        activity = smooth(np.maximum(v/.32, np.r_[rate[0], rate]/1.8), fps, .055)
+        result[:, 6+np.array(hinges)] *= (1. + gain / (1. + activity**4))[:, None]
+    return result
+
+
 class MotionSolver(SoftSolver):
     """Joint accuracy, motion fidelity, source contacts and time derivatives in one trajectory SQP."""
     def __init__(self, robot, mapping, cost, *, human, seed=None, max_iter=20):
         super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
+        self.temporal = temporal_weights(human, self.lam, cost.adaptive) if cost.adaptive else None
+        if cost.skin != 1.:
+            # Scale point and normal energies together, leaving measured contact heights and point IDs intact.
+            self.w_slot *= cost.skin
+            self.sqrtw = np.sqrt(self.w_slot)
+            self.cfg.w_normal *= cost.skin
+            self.cfg.w_point *= cost.skin
+            self.sqrtwn = np.sqrt(self.cfg.w_normal)
         if cost.shoulder != 1. or cost.clearance != self.cfg.coll_margin:
             self.surface_balance(cost.clearance, cost.shoulder)
         self.motion_cost = cost
@@ -149,6 +175,8 @@ class MotionSolver(SoftSolver):
 
     def _pass(self, q, with_jac, delta, coll_cutoff):
         stages, c, terms = super()._pass(q, with_jac, delta, coll_cutoff)
+        if self.temporal is not None:
+            terms.smooth += .5 * np.sum((self.temporal-self.lam) * c**2)
         if self.motion_cost.horizon_s > 0.:
             diff = self.travel - np.diff(self.trajectory, axis=0)
             terms.smooth += .5 * np.sum(self.travel_w * diff**2)
@@ -156,6 +184,12 @@ class MotionSolver(SoftSolver):
                 for i in range(self.T - 1):
                     add_interval(stages[i], self.jac[i], self.jac[i + 1], diff[i], self.travel_w[i])
         return stages, c, terms
+
+    def step_qp(self, stages, c, delta):
+        if self.temporal is None:
+            return super().step_qp(stages, c, delta)
+        problem = ocp.OcpProblem(stages, c, self.temporal, self.hinge_dof, delta)
+        return ocp.solve_step(problem, self.hp_cache)
 
 
 # Solve all levels from the identified seed under the same mapping and clock.
@@ -179,6 +213,11 @@ COSTS["softarm"] = replace(COSTS["axis"], shoulder=.15)
 COSTS["narrow"] = replace(COSTS["axis"], clearance=.002)
 COSTS["balance"] = replace(COSTS["axis"], shoulder=.15, clearance=.002)
 COSTS["guided"] = replace(COSTS["balance"], branch=5., bend=True)
+COSTS["quiet"] = replace(COSTS["axis"], adaptive=4.)
+COSTS["skin"] = replace(COSTS["axis"], skin=.3)
+COSTS["tune"] = replace(COSTS["axis"], adaptive=4., skin=.3)
+COSTS["match"] = replace(COSTS["tune"], base=10500., pelvis=95., chest=115., wrist_axis=22., ankle_axis=48.,
+                         tracking=replace(COSTS["axis"].tracking, wrist=42000., ankle=80000.))
 
 
 def ablations(cost):
@@ -204,6 +243,10 @@ def ablations(cost):
         variants.update(narrow=replace(cost, clearance=.010))
     if cost.shoulder != 1.:
         variants.update(softarm=replace(cost, shoulder=1.))
+    if cost.skin != 1.:
+        variants.update(skin=replace(cost, skin=1.))
+    if cost.adaptive:
+        variants.update(adaptive=replace(cost, adaptive=0.))
     return variants
 
 
