@@ -53,7 +53,7 @@ def test_arm_qp_algebra_and_step(side, adaptive):
 def test_triggered_full_pair_and_same_body_control(run, tmp_path, monkeypatch):
     out = tmp_path/"restart"
     monkeypatch.setattr(rs, "versions", lambda _: dict(git_dirty=False, git_commit="stub"))
-    generated = rs.main([str(run), str(out)])
+    generated = rs.main([str(run), str(out), "--workers", "2"])
     assert {r["method"] for r in generated} == set(rs.TAGS)
     record, = load(out/"manifest.json")
     args = Namespace(out=out, cfg=pipeline.REGULAR, version=dict(git_dirty=False, git_commit="stub"),

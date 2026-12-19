@@ -39,7 +39,7 @@ and rejects trial poses outside the ground tolerance in place of a root lift.
 The common 16-step ceiling is per solve. No trajectory is spliced for release.
 
 ```sh
-OUT=out/scale/armRestriction
+OUT=out/scale/fixedBody
 python studies/g1-side-seed/restricted.py "$RUN" "$OUT" --workers 10
 methods="team/glide-free-left team/glide-hold-left team/glide-repeat-left team/glide-free-right team/glide-hold-right team/glide-repeat-right"
 for job in review audit

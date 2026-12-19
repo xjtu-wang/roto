@@ -191,12 +191,12 @@ def main(argv=None):
     for r in records:
         exp.prepare(args.run, args.out, cfg, r, index[r["id"]])
     pipeline.write_once(args.out/"manifest.json", records)
-    jobs = [(r, name) for r in records for name in TAGS]
+    jobs = [(r, name, args) for r in records for name in TAGS]
     if args.workers != 1:
         return execute(solve, jobs, args.workers)
     results = []
     for j, task in enumerate(jobs, 1):
-        results.append(solve(*task, args))
+        results.append(solve(*task))
         print(json.dumps(dict(done=j, total=len(jobs), **results[-1])), flush=True)
     return results
 
