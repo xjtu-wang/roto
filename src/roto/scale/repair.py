@@ -130,6 +130,17 @@ def _quiet_range(human, q, parts):
     return np.array(rows)
 
 
+def _stationary_arcs(human, q, region, block, parts):
+    """Movement outside the editable interval must not mask a static source inside the edit."""
+    pad = round(.32*human.source.fps)
+    spans = [(region, parts)]
+    for e in block["events"]:
+        start = max(block["first"], e["start"] - pad)
+        end = min(block["last"], e["stop"] + pad)
+        spans.append((slice(start, end+1), [e["part"]]))
+    return np.concatenate([_quiet_range(_slice(human, s), q[s], names) for s, names in spans])
+
+
 def _support(ev, geo, p, R, region):
     """Preserve per-corner source support. A pivot or a slide need not be stationary."""
     feet = p[:, 6:8, None] + np.einsum("tfij,fkj->tfki", R[:, 6:8], geo.sole)
@@ -173,7 +184,8 @@ def _evidence(robot, mapping, ev, geo, q, block, region):
     seams = [k-region.start-1 for k in (a-1, a, b, b+1) if 0 < k < len(q)-1]
     parts = sorted({e["part"] for e in block["events"]})
     return dict(target=_target(q, block["events"], 0), alerts=suspects, peak_mm=err.max(0),
-                collar=_excursions(context, q[region], parts), quiet_range=_quiet_range(context, q[region], parts),
+                collar=_excursions(context, q[region], parts),
+                quiet_range=_stationary_arcs(human, q, region, block, parts),
                 support_mm=_support(ev, geo, p, R, region),
                 p95_mm=np.percentile(err, 95, axis=0), base_mm=np.percentile(base, 95),
                 angle_rad=np.percentile(rot, 95, axis=0), limb=np.mean(limbs, axis=(1, 2)),

@@ -89,6 +89,21 @@ def test_slow_wrong_plateau_is_not_a_repair(g1, fps, iters):
     np.testing.assert_array_equal(y, q)
 
 
+def test_unrelated_wrist_motion_before_repair_cannot_mask_wrong_plateau(g1):
+    ref, q = example(g1, fps=60, persistent=True)
+    t = np.arange(len(ref))/60.
+    motion = .20 * np.sin(np.pi*np.clip((t-.20)/.32, 0., 1.))**2
+    ref[:, 28] += motion
+    q[:, 28] += motion
+    target = known(g1, ref, 60)
+    alternate = ref.copy()
+    alternate[:, [22, 24]] += 2.1*np.clip(.5+(t-1.)/.70, 0., 1.)[:, None]
+    y, logs = propose(g1, target, target.motion, q, alternate, inspect(target.motion, g1, q), COSTS["axis"], max_iter=0)
+    assert not logs[0]["accepted"]
+    assert "unresolved_quiet_arc" in logs[0]["attempts"][0]["reasons"]
+    np.testing.assert_array_equal(y, q)
+
+
 def test_fast_source_is_not_automatically_a_repair(g1):
     _, q = example(g1)
     target = known(g1, q, 60)
