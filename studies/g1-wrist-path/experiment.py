@@ -26,7 +26,7 @@ VARIANTS = {
     "track": (.35, True, 1.),
     "track40": (.35, True, 1.),
 }
-PARENT = "glide-lm"
+CONTROLS = ("glide", "glide-no-soft")
 
 
 def copy_checked(path, target, checksum):
@@ -38,7 +38,20 @@ def copy_checked(path, target, checksum):
         raise ValueError(f"conflicting copy {target}")
 
 
-def prepare(src, dst, scales):
+def configuration(control, variant):
+    if control not in CONTROLS:
+        raise ValueError("unknown position profile")
+    weight, track, posture = VARIANTS[variant]
+    cost = COSTS[control]
+    cost = replace(cost, wrist_axis=posture*cost.wrist_axis)
+    prefix = "wrist" if control == "glide" else "quadratic"
+    return f"{prefix}-{variant}", cost, weight, track, .040 if variant == "track40" else .018
+
+
+def prepare(src, dst, scales, control="glide"):
+    if control not in CONTROLS:
+        raise ValueError("unknown position profile")
+    parent_name = control + "-lm"
     meta = load(src / "input.json")
     record = meta["input_record"]
     if record["id"] != src.name or not src.name or src.name != dst.name:
@@ -48,16 +61,16 @@ def prepare(src, dst, scales):
                                ("human.npz", meta["human_sha256"]), ("targets.npz", meta["targets_sha256"])):
         copy_checked(src/filename, dst/filename, checksum)
     for scale in scales:
-        parent = load(src/scale/(PARENT+".json"))
+        parent = load(src/scale/(parent_name+".json"))
         if (parent["input_record"] != record or parent["source_hash"] != meta["human_sha256"]
-                or parent["method"] != PARENT or parent["scale"] != scale
+                or parent["method"] != parent_name or parent["scale"] != scale
                 or parent["seed"] != "hierarchy" or parent["seed_scale"] != scale
-                or parent["max_iter"] != 16 or parent["config"] != asdict(COSTS["glide"])):
+                or parent["max_iter"] != 16 or parent["config"] != asdict(COSTS[control])):
             raise ValueError(f"incompatible control {src.name}/{scale}")
         (dst / scale).mkdir(exist_ok=True)
-        for name, checksum in ((PARENT+".json", file_hash(src/scale/(PARENT+".json"))),
-                               (PARENT+".npz", parent["output_sha256"]),
-                               (PARENT+"-stages.npz", parent["trace_sha256"])):
+        for name, checksum in ((parent_name+".json", file_hash(src/scale/(parent_name+".json"))),
+                               (parent_name+".npz", parent["output_sha256"]),
+                               (parent_name+"-stages.npz", parent["trace_sha256"])):
             copy_checked(src/scale/name, dst/scale/name, checksum)
     return record
 
@@ -65,13 +78,11 @@ def prepare(src, dst, scales):
 def solve(record, scale, variant, args):
     clip = record["id"]
     folder = args.out/clip/scale
-    parent = load(folder/(PARENT+".json"))
-    w, track, posture = VARIANTS[variant]
-    sigma = .040 if variant == "track40" else .018
-    mode = f"wrist-{variant}"
+    parent_name = args.control + "-lm"
+    parent = load(folder/(parent_name+".json"))
+    mode, cost, w, track, sigma = configuration(args.control, variant)
     file, dest = folder/(mode+".npz"), folder/(mode+".json")
     stage = folder/(mode+"-stages.npz")
-    cost = replace(COSTS["glide"], wrist_axis=posture*COSTS["glide"].wrist_axis)
     key = dict(version=args.version, input_record=record, source_hash=parent["source_hash"],
                method=mode, scale=scale, initial_sha256=parent["initial_sha256"],
                targets_sha256=load(folder.parent/"input.json")["targets_sha256"],
@@ -97,7 +108,7 @@ def solve(record, scale, variant, args):
     tic = perf_counter()
     initial = feasible(SoftSolver(r, plan, Weights()), q)
     setup_s = perf_counter()-tic
-    with np.load(folder/(PARENT+"-stages.npz"), allow_pickle=False) as z:
+    with np.load(folder/(parent_name+"-stages.npz"), allow_pickle=False) as z:
         np.testing.assert_array_equal(z["initial"], initial)
     tic = perf_counter()
     solver = WristSolver(r, plan, cost, human=motion, seed=initial, max_iter=16,
@@ -105,7 +116,7 @@ def solve(record, scale, variant, args):
     refined, info = solver.refine(initial)
     elapsed = perf_counter() - tic + setup_s
     if variant == "rerun":
-        with np.load(folder/(PARENT+"-stages.npz"), allow_pickle=False) as z:
+        with np.load(folder/(parent_name+"-stages.npz"), allow_pickle=False) as z:
             np.testing.assert_allclose(z["refined"], refined, atol=1.e-10, rtol=0.)
     write_npz(stage, initial=initial, refined=refined)
     export(file, refined, motion, r, key)
@@ -120,6 +131,7 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("--ids", nargs="+")
     p.add_argument("--scales", nargs="+", choices=SCALES, default=["team"])
+    p.add_argument("--control", choices=CONTROLS, default="glide", help="position loss of the archived control")
     p.add_argument("--variants", nargs="+", choices=VARIANTS, default=["pose", "damp", "track"])
     p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
@@ -134,7 +146,7 @@ def main():
     if args.version["git_dirty"] is not False or not args.version["git_commit"]:
         p.error("use a clean checkout")
     args.code = {k: file_hash(Path(__file__).with_name(k)) for k in ("experiment.py", "wrist.py")}
-    records = [prepare(args.run/i, args.out/i, args.scales) for i in ids]
+    records = [prepare(args.run/i, args.out/i, args.scales, args.control) for i in ids]
     if len({r["split"] for r in records}) != 1:
         p.error("run one split per directory")
     path = args.out/"manifest.json"

@@ -60,3 +60,36 @@ def test_wrong_trial(tmp_path, key, value):
     dump(f, c)
     with pytest.raises(ValueError):
         prepare(src, dst, ["team"])
+
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_position_and_rate_are_independent(name):
+    from experiment import configuration
+
+    standard, first, *regular = configuration("glide", name)
+    quadratic, second, *constant = configuration("glide-no-soft", name)
+    assert standard == "wrist-"+name and quadratic == "quadratic-"+name
+    assert regular == constant == [*VARIANTS[name][:2], .040 if name == "track40" else .018]
+    config = asdict(first)
+    assert config["tracking"]["floor"] == .08
+    config["tracking"]["floor"] = 1.
+    assert asdict(second) == config
+    assert first.wrist_axis == second.wrist_axis == (44. if name == "pose" else 22.)
+
+
+def test_quadratic_requires_matched_parent(tmp_path):
+    src, dst = fixture(tmp_path)
+    first, second = src/"team"/"glide-lm", src/"team"/"glide-no-soft-lm"
+    for ext in (".npz", "-stages.npz"):
+        second.with_name(second.name+ext).write_bytes(first.with_name(first.name+ext).read_bytes())
+    record = load(first.with_suffix(".json"))
+    record["method"] = second.name
+    dump(second.with_suffix(".json"), record)
+    with pytest.raises(ValueError, match="incompatible control"):
+        prepare(src, dst, ["team"], "glide-no-soft")
+    record["config"] = asdict(COSTS["glide-no-soft"])
+    dump(second.with_suffix(".json"), record)
+    assert prepare(src, dst, ["team"], "glide-no-soft") == {"id": "clip"}
+    assert load(dst/"team"/"glide-no-soft-lm.json") == record
+    assert not (dst/"team"/"glide-lm.json").exists()
+    with pytest.raises(ValueError, match="unknown position"):
+        prepare(src, dst, ["team"], "glide-light")

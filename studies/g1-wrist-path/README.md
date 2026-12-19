@@ -54,3 +54,28 @@ method prefixes. The separate `rerun` check runs with `--variants rerun`. A sing
 `python -m pytest studies/g1-wrist-path` runs the tests. Judge maximum excursions, high-speed
 motion fidelity, position, stance, geometry and continuity together. The angular term cannot
 disambiguate redundant solutions that preserve the entire wrist frame.
+
+## Crossing temporal tracking and position precision
+
+The supplementary controls use the original grid of trials after the observations above. They are
+exploratory. No primary screening, trigger or retry decision changes. The two position profiles are
+the original saturating gradient multiplier near zero and the full quadratic precision at every
+distance. Both are finite soft position penalties. In each profile compare no new velocity term to
+the matched rate term at 18 and 40 ms. All six cells use the same projected hierarchy, calibrated
+targets, contact references, relative limb penalties and 16-iteration limit.
+
+Run the second row in a separate tree using the archived `glide-no-soft-lm` from the position study.
+
+```sh
+"$PY" studies/g1-wrist-path/experiment.py "$SRC" out/quadratic \
+  --control glide-no-soft --variants track track40 --workers 6
+methods="team/glide-no-soft-lm team/quadratic-track team/quadratic-track40"
+```
+
+Repeat the evaluation commands above with `NEW=out/quadratic`, these methods,
+`--compare team/glide-no-soft-lm`, and a separate table directory. A zero-rate
+`--variants rerun` checks the body motion against the parent in either profile.
+Report all recordings, the subgroup screened by the original hierarchy and the subgroup whose
+two endpoint P95 differences from the hierarchy are at most 2 mm. The latter is outcome dependent.
+Compare within each recording before pooling. Include hand angular velocity error, joint jerk,
+pelvis, stance, extrema, short/long branch flags and sustained elbow orientation.
