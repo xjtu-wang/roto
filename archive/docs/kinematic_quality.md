@@ -6,7 +6,7 @@ checks. Dynamics, torques, balance, control and training suitability remain unte
 
 ## One recording
 
-Use this branch from its source checkout. The standard `roto one` command and Python `roto.solve` keep
+Use this branch from its source checkout. The archived `python -m roto.archive.cli one` command and Python `roto.solve` keep
 their existing behavior. The quality workflow has its own module entry point.
 
 ```sh
@@ -81,8 +81,8 @@ DATA/
 ```
 
 ```sh
-.venv/bin/python scripts/quality_sample.py "$DATA" --out out/sample --seed 20261219
-.venv/bin/python scripts/quality_study.py out/sample/manifest.json --out out/study \
+.venv/bin/python archive/scripts/quality_sample.py "$DATA" --out out/sample --seed 20261219
+.venv/bin/python archive/scripts/quality_study.py out/sample/manifest.json --out out/study \
     --rig "$SOMA_RIG" --smplx "$SMPLX" --workers 4 --seconds 45
 ```
 
@@ -102,10 +102,10 @@ and keep neighbours on the same side of the split.
 
 1. `roto.quality.prepare` creates one human archive per clip. The driver extracts the original Python
    solver with `git archive` inside the study folder, imports it in isolation and runs
-   `scripts/quality_baseline.py`. Each solve must reproduce the restored initial and final V0 arrays exactly.
+   `archive/scripts/quality_baseline.py`. Each solve must reproduce the restored initial and final V0 arrays exactly.
 2. `roto.quality.run` saves the three full initializations and refinements under `runs/<id>/`.
    `roto.quality.audit --calibrate` writes development distributions for inspection. It never adjusts
-   thresholds automatically. `scripts/quality_freeze.py` locks the inputs, assets, implementation hashes,
+   thresholds automatically. `archive/scripts/quality_freeze.py` locks the inputs, assets, implementation hashes,
    policy and budgets before any held-out solve. It checks duplicate bytes, action families and
    aligned or mirrored short-window distances. The distance screen is a heuristic.
 3. `roto.quality.audit --stages` replays all six exports independently. A second replay checks all final
@@ -121,7 +121,7 @@ To add development-only post-SQP controls to that study, compare raw proposals w
 
 ```sh
 S=out/study
-.venv/bin/python scripts/quality_controls.py "$S/inputs" "$S/runs" "$S/audit" "$S/freeze.json" \
+.venv/bin/python archive/scripts/quality_controls.py "$S/inputs" "$S/runs" "$S/audit" "$S/freeze.json" \
     --out "$S/controls" --workers 4 --iterations 7 --seconds 90
 ```
 
@@ -201,10 +201,10 @@ The report accepts `--reviews reviews.json`. Use an `events` dictionary keyed by
 matched case. A `fast` dictionary maps each reviewed normal-fast clip ID to its `methods` list.
 An incomplete review leaves the confirmed rate unavailable.
 
-For a separate long-recording diagnostic, `scripts/quality_stress.py` reads an AMASS review archive.
+For a separate long-recording diagnostic, `archive/scripts/quality_stress.py` reads an AMASS review archive.
 Run the same preparation, reference, solve and audit stages in its own folder. Run continuation on
 the branch-positive clips with `roto.quality.repair --mode continue`, then use
-`scripts/quality_branch_probe.py` with the same budget. `scripts/quality_compensation.py` screens
+`archive/scripts/quality_branch_probe.py` with the same budget. `archive/scripts/quality_compensation.py` screens
 out fast source intervals before testing a local arm velocity term. Its `--protect` flag adds endpoint
 and relation terms. Inspect the full trial with `--after trial --trial PATH.npz`.
 These exploratory controls do not change the frozen detector or the release library.

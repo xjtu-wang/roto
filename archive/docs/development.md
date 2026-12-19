@@ -14,7 +14,7 @@ roto.retarget    the retarget formulation; imports the core only
 roto (core)      kin, collision, ground, hull, ocp and the C++ module _core; numpy, scipy and mujoco only
 ```
 
-The files of the checkout; [Tools](#tools) describes `tools/`, and [Speed](#speed) `scripts/bench.py`:
+The files of the checkout; [Tools](#tools) describes `tools/`, and [Speed](#speed) `archive/scripts/bench.py`:
 
 ```
 src/roto/
@@ -24,7 +24,9 @@ src/roto/
   ground.py       the static ground of a clip: boxes, and the distance and ground normal of points
   hull.py         the convex hull distance of the collider and hand-hull tools
   ocp.py          the HPIPM step QPs: the trajectory QP of the SQP and the one-frame QP of the warm start
-  cli.py          the roto command and the drivers of run and run_parc
+  cli.py          the G1 command
+  g1/             the current G1 release
+  archive/cli.py  the archived single-clip and batch drivers
   quality/        G1 source adapters, whole-pose search, independent replay, local repair and reporting
   retarget/       problem.py (Source, Problem, Robot), clip.py (Clip, build_problem, solve_clip), config.py
                   (SqpConfig), solver.py (the SQP), warm.py (the warm start), contacts.py (the ground contact
@@ -33,9 +35,9 @@ src/roto/
                   timing.py, the time rule of every source
 cpp/              the C++ of roto._core, the HPIPM patch and the license texts of the linked code
 tools/            the scripts that build the asset files and the fixture clip of the tests
-scripts/bench.py  the speed bench
-scripts/quality_* optional G1 study, source sampling, reference checks, calibration and controls
-examples/         the quickstarts and one script per source
+archive/scripts/bench.py  the speed bench
+archive/scripts/quality_* optional G1 study, source sampling, reference checks, calibration and controls
+archive/examples/         the quickstarts and one script per source
 tests/            the pytest suite; tests/data/soma_ref.npz is the fixture clip, soma_rig.npz its SOMA rig
 ```
 
@@ -85,16 +87,16 @@ roto does not run `ruff format`.
 
 ## Docs
 
-The pages of `docs/` are Markdown that GitHub renders. Sphinx builds them into HTML with MyST, plus an API reference
-from the docstrings (`docs/api.rst`):
+The pages of `archive/docs/` are Markdown that GitHub renders. Sphinx builds them into HTML with MyST, plus an API reference
+from the docstrings (`archive/docs/api.rst`):
 
 ```
 uv sync --group doc
-uv run sphinx-build -W docs _html
+uv run --group doc sphinx-build -W archive/docs out/archive-html
 ```
 
 `-W` turns every warning into an error, so a broken link between pages fails the build. The build imports roto and
-runs no solve. CI runs it.
+runs no solve. CI builds the current user guide separately.
 
 ## Tools
 
@@ -106,16 +108,21 @@ not part of the package. Run one from the checkout with `uv run python tools/<na
 
 ## Speed
 
-`scripts/bench.py` compares the end-to-end speed of a base and a candidate code tree. It runs the command line on each
+`archive/scripts/bench.py` compares the end-to-end speed of a base and a candidate code tree. It runs the command line on each
 clip of a list with each tree, in ABBA order, on one core per clip. The env file of a tree is a shell file that sets
 `PY` to the interpreter of the tree's environment (`uv sync` in the tree), for example
 `export PY=BASE_TREE/.venv/bin/python`.
 
 ```
-scripts/bench.py run clips.txt runs.jsonl --base BASE_TREE BASE_ENV.sh --cand CAND_TREE CAND_ENV.sh --repeats 3
-scripts/bench.py report runs.jsonl    # per clip: median wall ratio, same qpos; per cell: median, min, geomean
+archive/scripts/bench.py run clips.txt runs.jsonl --base BASE_TREE BASE_ENV.sh --cand CAND_TREE CAND_ENV.sh --repeats 3
+archive/scripts/bench.py report runs.jsonl    # per clip: median wall ratio, same qpos; per cell: median, min, geomean
 ```
 
-A line of `clips.txt` is `CELL NAME ARGS`, for example
-`g1 jog one /data/bvh/jog.bvh {out} --robot {code}/assets/unitree_g1`. `{code}` is the tree of the run and `{out}` its
-output file.
+Use the archived script when both trees have the current layout. A line of `clips.txt` then looks like this.
+
+```
+g1 jog {code}/archive/examples/soma_bvh_a3.py /data/bvh/jog.bvh {out} --robot unitree_g1
+```
+
+The bench replaces `{code}` with the tree of the run and `{out}` with its output file.
+The older `one` shorthand only works when both trees still provide the original command in `roto.cli`.

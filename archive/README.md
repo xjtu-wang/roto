@@ -28,7 +28,7 @@ uv sync --locked --group quality
 
 Q40 保持与 B40 相同的时钟、R3 空间目标、分支重试和复验，改变靠近末端目标时的梯度。`--controls` 追加 T 和 H。`--benchmark` 还会运行团队映射对照和按重试时间预算续算的对照。研究入口会检查受 Git 跟踪的源码是否干净。
 
-[历史首页](README-original.md)及 `docs/` 下的旧指南记录当时的命令和默认值。旧版 `roto one`、`roto run`、`roto parc` 和 `roto run_parc` 在当前分支需要把命令中的 `roto` 换为 `python -m roto.archive.cli`。原先的 `scripts/`、`examples/`、`studies/` 已移入 `archive/`。正式版与对照共用 `src/roto/g1/` 下的核心实现，`scale/`、`quality/` 提供共用的底层组件和检查器。
+[中文实验指南](docs/g1_start_zh.md)提供迁移后的命令。[历史首页](README-original.md)保留原文和当时的默认值。旧版 `roto one`、`roto run`、`roto parc` 和 `roto run_parc` 在当前分支需要把命令中的 `roto` 换为 `python -m roto.archive.cli`。原先的 `scripts/`、`examples/`、`studies/` 已移入 `archive/`。正式版与对照共用 `src/roto/g1/` 下的核心实现，`scale/`、`quality/` 提供共用的底层组件和检查器。
 
 ## 冻结版本索引
 

@@ -1,17 +1,17 @@
 # Examples
 
 Short scripts on the public API. Each source example calls `roto.load_robot`, the `load_clip` of one reader and
-`roto.solve_clip`: it writes the npz of the matching `roto` command and prints its summary record (`quickstart.py`:
+`roto.solve_clip`: it writes the npz of the matching `python -m roto.archive.cli` command and prints its summary record (`quickstart.py`:
 its frames, iterations, stop and QA record). Run them from the repository root with `uv run`, for example
-`uv run python examples/synthetic_source.py` ([docs/installation.md](../docs/installation.md#steps)). `NAME` is a
+`uv run python archive/examples/synthetic_source.py` ([docs/installation.md](../docs/installation.md#steps)). `NAME` is a
 robot of `roto.ROBOTS`; for `parc_g1.py`, one with a PARC binding.
 
 | script | input | robot | the same as |
 |---|---|---|---|
 | `synthetic_source.py` | none: the bind pose of the robot, leaning | `unitree_g1` | |
-| `quickstart.py CLIP.bvh OUT.npz` | one SOMA BVH clip | `a3_ultra_t3d0` | `roto one` |
-| `soma_bvh_a3.py CLIP.bvh OUT.npz [--robot NAME]` | one SOMA BVH clip | `a3_ultra_t3d0` | `roto one` |
-| `parc_g1.py CLIP.pkl OUT.npz [--robot NAME]` | one PARC clip file | `unitree_g1` | `roto parc --robot unitree_g1` |
+| `quickstart.py CLIP.bvh OUT.npz` | one SOMA BVH clip | `a3_ultra_t3d0` | `python -m roto.archive.cli one` |
+| `soma_bvh_a3.py CLIP.bvh OUT.npz [--robot NAME]` | one SOMA BVH clip | `a3_ultra_t3d0` | `python -m roto.archive.cli one` |
+| `parc_g1.py CLIP.pkl OUT.npz [--robot NAME]` | one PARC clip file | `unitree_g1` | `python -m roto.archive.cli parc --robot unitree_g1` |
 | `inspect_output.py OUT.npz` | an output npz | | |
 | `view_output.py OUT.npz [--robot NAME]` | an output npz | the robot of the npz | |
 

@@ -1,6 +1,6 @@
 # Output
 
-`roto one`, `parc` and `roto.solve_clip` write one npz per clip. `run` writes `OUT/<date>/<key>.npz`, `run_parc`
+`python -m roto.archive.cli one`, `parc` and `roto.solve_clip` write one npz per clip. `run` writes `OUT/<date>/<key>.npz`, `run_parc`
 `OUT/<category>/<name>.npz`, and both append one summary line per clip to `OUT/summary.jsonl`.
 
 ## The npz of a clip
@@ -78,6 +78,6 @@ or the contact metrics, which strict JSON readers reject.
 ## In Python
 
 `roto.solve_clip(clip, robot, out, stem=None, t0=None)` solves the clip, writes the npz `out` through a temporary file
-and a rename, and returns the clip's summary record, which `roto one` and `parc` print as one JSON line.
+and a rename, and returns the clip's summary record, which `python -m roto.archive.cli one` and `parc` print as one JSON line.
 `roto.solve(problem)` writes no file, and its `info` holds no `qa` and no `versions`; `roto.retarget.qa.clip_qa`
 computes the QA record of a solution.

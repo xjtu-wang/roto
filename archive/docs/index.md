@@ -1,4 +1,6 @@
-# roto
+# ROTO research archive
+
+These pages document the original solver and the research drivers. Run commands from the root of the `wang` checkout. The current G1 command has its own help at `uv run roto --help`.
 
 roto retargets human motion onto MuJoCo humanoid robots. It solves each clip as one trajectory optimization over the
 robot joint positions at every frame, with one SQP over the whole clip.

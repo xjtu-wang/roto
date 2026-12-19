@@ -1,15 +1,15 @@
-# Command line
+# Original command line
 
-The `roto` command solves clips from files and writes one npz per clip ([output.md](output.md)). Run it from the
-checkout with `uv run`, for example `uv run roto one CLIP.bvh OUT.npz` ([installation.md](installation.md#steps)).
+The archived CLI solves clips from files and writes one npz per clip ([output.md](output.md)). Run it from the
+checkout with `uv run`, for example `uv run python -m roto.archive.cli one CLIP.bvh OUT.npz` ([installation.md](installation.md#steps)).
 
 ```
-roto prepare --bones-seed BONES_SEED_DIR [--soma-x DIR] [--soma-rig RIG]
-roto one CLIP.bvh OUT.npz [--stem STEM] [--summary FILE] [--robot ROBOT] [--soma-rig RIG] [--timeout S]
-roto run --stems STEMS.txt --bvh-root BVH_ROOT --out OUT --workers N [--robot ROBOT] [--soma-rig RIG] [--force]
+python -m roto.archive.cli prepare --bones-seed BONES_SEED_DIR [--soma-x DIR] [--soma-rig RIG]
+python -m roto.archive.cli one CLIP.bvh OUT.npz [--stem STEM] [--summary FILE] [--robot ROBOT] [--soma-rig RIG] [--timeout S]
+python -m roto.archive.cli run --stems STEMS.txt --bvh-root BVH_ROOT --out OUT --workers N [--robot ROBOT] [--soma-rig RIG] [--force]
          [--limit N]
-roto parc CLIP.pkl OUT.npz [--stem STEM] [--summary FILE] [--robot ROBOT] [--timeout S]
-roto run_parc --release RELEASE --out OUT --workers N [--robot ROBOT] [--force] [--limit N]
+python -m roto.archive.cli parc CLIP.pkl OUT.npz [--stem STEM] [--summary FILE] [--robot ROBOT] [--timeout S]
+python -m roto.archive.cli run_parc --release RELEASE --out OUT --workers N [--robot ROBOT] [--force] [--limit N]
 ```
 
 | command | does |
@@ -35,7 +35,7 @@ roto run_parc --release RELEASE --out OUT --workers N [--robot ROBOT] [--force] 
 - `--summary FILE`: append the summary line of the clip to FILE ([output.md](output.md#summary-lines)).
 - `--timeout S` (`one`, `parc`): end the process with SIGALRM after S seconds.
 - `--force` (`run`, `run_parc`): solve clips whose output exists. `--limit N`: the first N clips.
-- `roto --version`: print the version.
+- `python -m roto.archive.cli --version`: print the version.
 
 ## Drivers
 
@@ -62,7 +62,7 @@ throughput and ETA. A running child holds an exclusive lock on its log `OUT/logs
 timeout costs at least 90 min. A long run, detached from the terminal:
 
 ```
-setsid nohup roto run --stems STEMS.txt --bvh-root BVH_ROOT --out OUT --workers 64 > OUT.log 2>&1 &
+setsid nohup python -m roto.archive.cli run --stems STEMS.txt --bvh-root BVH_ROOT --out OUT --workers 64 > OUT.log 2>&1 &
 ```
 
 ## Exit codes

@@ -10,7 +10,7 @@ has that defect: the cells are examples, not a benchmark.
 
 | tool | code | outputs |
 |---|---|---|
-| roto | 0.1.0 | `roto one` with its defaults |
+| roto | 0.1.0 | `python -m roto.archive.cli one` with its defaults |
 | [UMR](https://github.com/hanyang9/UMR) | commit `d1cdaed` | the BONES-SEED batch command of its README, `humanoid_retarget_pipeline_batch.py --config robot_configs/humanoid_retarget_unitree_g1_example.json --batch-config humanoid_retarget_defaults_batch_bones_seed.json`; every 4th frame of its 120 fps output |
 | [GMR](https://github.com/YanjieZe/GMR) | 0.2.0 | the steps of its `scripts/bvh_to_robot_dataset.py`, `GMR(src_human="bvh_lafan1", tgt_robot="unitree_g1")` with its own IK configuration and G1 model, without the viewer, and the ground offset of its `scripts/fbx_offline_to_robot.py` |
 | [OmniRetarget](https://github.com/amazon-far/holosoma) | holosoma commit `b633c2f` | the LAFAN batch command of its README, `examples/parallel_robot_retarget.py --task-type robot_only --data_format lafan`, on its own `g1_29dof` |

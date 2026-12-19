@@ -6,8 +6,8 @@ A source is the human motion of one clip. Each reader of `roto.datasets` turns o
 
 | source | reader | command | default robot | ground |
 |---|---|---|---|---|
-| SOMA BVH (BONES-SEED) | `roto.datasets.soma` | `roto one`, `roto run` | `a3_ultra_t3d0` | the floor z = 0 |
-| PARC | `roto.datasets.parc` | `roto parc`, `roto run_parc` | `a3_ultra_t3d0` | the terrain of the clip |
+| SOMA BVH (BONES-SEED) | `roto.datasets.soma` | `python -m roto.archive.cli one`, `python -m roto.archive.cli run` | `a3_ultra_t3d0` | the floor z = 0 |
+| PARC | `roto.datasets.parc` | `python -m roto.archive.cli parc`, `python -m roto.archive.cli run_parc` | `a3_ultra_t3d0` | the terrain of the clip |
 
 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md#data-not-included) lists the datasets to get from their providers.
 
@@ -25,8 +25,8 @@ clip = soma.load_clip("CLIP.bvh", robot)
 ```
 
 ```
-roto one CLIP.bvh OUT.npz [--robot ROBOT] [--soma-rig RIG]
-roto run --stems STEMS.txt --bvh-root BVH_ROOT --out OUT --workers N [--robot ROBOT] [--soma-rig RIG]
+python -m roto.archive.cli one CLIP.bvh OUT.npz [--robot ROBOT] [--soma-rig RIG]
+python -m roto.archive.cli run --stems STEMS.txt --bvh-root BVH_ROOT --out OUT --workers N [--robot ROBOT] [--soma-rig RIG]
 ```
 
 BVH_ROOT is `soma_uniform/bvh/`, the tree of the archive `soma_uniform.tar.gz` of BONES-SEED (45 GB):
@@ -43,7 +43,7 @@ list of `run`. Every clip stands on the floor z = 0, so give it flat-ground clip
   (T, 34) and `fps`.
 - The robot needs `parc_targets.npz` (`a3_ultra_t3d0`, `unitree_g1`).
 
-`roto run_parc` solves the original clip set (`parc.original_clips`): every file of `initial/` except the category
+`python -m roto.archive.cli run_parc` solves the original clip set (`parc.original_clips`): every file of `initial/` except the category
 `misc_mdm` and the mirrored `*_flipped` files, 139 clips. An original takes the terrain of its same-name file in
 `initial_aug/` when that file holds the same motion (113 clips), otherwise a terrain inpainted from the supports of
 its motion (`parc.inpaint_terrain`, 26 clips): ground at height 0 and 0.4 m columns raised to the height of the feet
@@ -56,8 +56,8 @@ clip = parc.load_clip("CLIP.pkl", robot)
 ```
 
 ```
-roto parc CLIP.pkl OUT.npz [--robot ROBOT]
-roto run_parc --release RELEASE --out OUT --workers N [--robot ROBOT]
+python -m roto.archive.cli parc CLIP.pkl OUT.npz [--robot ROBOT]
+python -m roto.archive.cli run_parc --release RELEASE --out OUT --workers N [--robot ROBOT]
 ```
 
 ## Your own source

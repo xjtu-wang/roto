@@ -15,9 +15,9 @@ every output.
 Install from a checkout of the repository:
 
 ```
-git clone https://github.com/qiayuanl/roto && cd roto
+git clone --branch wang https://github.com/xjtu-wang/roto.git && cd roto
 uv sync              # Python 3.14 environment; builds roto's C++ core
-uv run roto --help
+uv run python -m roto.archive.cli --help
 ```
 
 `uv sync` makes the environment `.venv` in the checkout from `uv.lock`: roto, editable, with the default group `dev`.
@@ -25,7 +25,7 @@ It builds the C++ core `roto._core` with BLASFEO and patched HPIPM in 20 to 40 s
 group NAME ([Pinned versions](#pinned-versions)) and removes the packages of other groups. `uv run CMD` runs CMD in
 `.venv`. `uv sync` and `uv run` build the core again after a change under `cpp/` or to `CMakeLists.txt`
 (`[tool.uv] cache-keys` in `pyproject.toml`). The solver is single-threaded; a batch runs one clip per process
-(`roto run`), and each process gets one OpenMP and BLAS thread unless the environment sets another count
+(`python -m roto.archive.cli run`), and each process gets one OpenMP and BLAS thread unless the environment sets another count
 ([cli.md](cli.md#drivers)).
 
 ## SOMA rig
@@ -35,18 +35,18 @@ dataset, and `roto prepare` builds it once from your own BONES-SEED download, th
 `soma_shapes/soma_base_fit_mhr_params.npz`. It reads only `soma_shapes/` (6 MB); the clips come from the archive
 `soma_uniform.tar.gz` (45 GB, [sources.md](sources.md#soma-bvh-bones-seed)). BONES-SEED is gated on Hugging Face:
 accept its license on [its page](https://huggingface.co/datasets/bones-studio/seed) and log in with
-`uv run hf auth login`. The Hugging Face CLI `hf` of the group `prepare` then downloads `soma_shapes/` alone:
+`uv run --group prepare hf auth login`. The Hugging Face CLI `hf` of the group `prepare` then downloads `soma_shapes/` alone:
 
 ```
 uv sync --group prepare   # py-soma-x, torch, warp-lang
-uv run hf download bones-studio/seed --repo-type dataset --include "soma_shapes/*" --local-dir BONES_SEED_DIR
-uv run roto prepare --bones-seed BONES_SEED_DIR
+uv run --group prepare hf download bones-studio/seed --repo-type dataset --include "soma_shapes/*" --local-dir BONES_SEED_DIR
+uv run --group prepare python -m roto.archive.cli prepare --bones-seed BONES_SEED_DIR
 ```
 
 The group `prepare` adds about 6 GB to `.venv`, most of it torch with its CUDA libraries. `roto prepare` downloads
 the SOMA-X assets of py-soma-x 0.3.4 from Hugging Face, about 860 MB, into the Hugging Face cache (`--soma-x DIR`
 takes a local copy), builds the rig on the CPU in about a minute and writes `$XDG_CACHE_HOME/roto/soma_rig.npz`
-(default `~/.cache/roto`; `--soma-rig FILE` writes another file, which `roto one` and `roto run` then take with
+(default `~/.cache/roto`; `--soma-rig FILE` writes another file, which `python -m roto.archive.cli one` and `python -m roto.archive.cli run` then take with
 `--soma-rig FILE`). A command or `load_clip` that needs the rig without it raises an error that names `roto prepare`.
 PARC clips do not need it.
 
@@ -65,7 +65,7 @@ the skin vertices), and so other SOMA BVH outputs.
 | scipy | 1.18.1 | runtime |
 | mujoco-core | 4.0.1 | runtime (MuJoCo without glfw); build: the MuJoCo headers and libmujoco |
 | pytest, pytest-xdist, ruff | 9.2.0, 3.8.0, 0.17.6 | `dev` |
-| glfw | 2.11.0 | `viewer`: the window of `mujoco.viewer` (`examples/view_output.py`) |
+| glfw | 2.11.0 | `viewer`: the window of `mujoco.viewer` (`archive/examples/view_output.py`) |
 | sphinx, sphinx-book-theme, myst-parser, sphinx-copybutton | 9.2.0, 1.4.0, 5.2.0, 0.5.2 | `doc` |
 | py-soma-x, torch, warp-lang | 0.3.4, 2.15.0, 1.20.0 | `prepare`: `roto prepare` and the tools that build a SOMA rig |
 | scikit-build-core, nanobind | 1.1.2, 2.15.0 | build |

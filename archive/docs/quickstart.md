@@ -22,7 +22,7 @@ q, info = roto.solve(roto.problem_from_source(src, robot))     # one SQP over th
 print(q.shape, info["iterations"], info["reason"])
 ```
 
-This is `examples/synthetic_source.py`.
+This is `archive/examples/synthetic_source.py`.
 
 A slot is a point on the robot surface that tracks one point of the source. `robot.slots` holds the fields of
 `retarget_slots.npz`; `bind_world_pos` and `bind_world_normals` are the slot points and normals in the bind pose. The
@@ -48,14 +48,14 @@ print(record["frames"], record["iterations"], record["reason"])
 print(record["qa"])
 ```
 
-This is `examples/quickstart.py`:
+This is `archive/examples/quickstart.py`:
 
 ```
-uv run python examples/quickstart.py CLIP.bvh OUT.npz
+uv run python archive/examples/quickstart.py CLIP.bvh OUT.npz
 ```
 
 On BONES-SEED `jump_and_land_light_001__A001` (288 output frames) it prints `288 30 max_iter`.
-[examples/README.md](../examples/README.md) lists one script per source and the run time of each example.
+[archive/examples/README.md](../examples/README.md) lists one script per source and the run time of each example.
 
 - `roto.load_robot("a3_ultra_t3d0")` reads `assets/a3_ultra_t3d0`: the MJCF, the slots (`retarget_slots.npz`) and
   the SOMA binding (`soma_targets.npz`). It takes a name of `roto.ROBOTS` or an asset directory path
@@ -66,7 +66,7 @@ On BONES-SEED `jump_and_land_light_001__A001` (288 output frames) it prints `288
   `roto.Clip`: the source targets (`clip.source`) and the floor z = 0. `parc.load_clip` has the same call
   ([sources.md](sources.md)).
 - `roto.solve_clip(clip, robot, out)` runs the warm start and the SQP with the default `roto.SqpConfig`, computes the
-  QA record and writes the npz `out`, as `roto one` does. It returns the clip's summary record
+  QA record and writes the npz `out`, as `python -m roto.archive.cli one` does. It returns the clip's summary record
   ([output.md](output.md#in-python)).
 
 To solve without writing a file, call the two steps of `solve_clip`:
@@ -81,6 +81,6 @@ q, info = roto.solve(problem)                            # q: (T, nq) float64 Mu
 The command line does the same:
 
 ```
-uv run roto one CLIP.bvh OUT.npz                      # on the A3
-uv run roto one CLIP.bvh OUT.npz --robot unitree_g1   # on the G1
+uv run python -m roto.archive.cli one CLIP.bvh OUT.npz                      # on the A3
+uv run python -m roto.archive.cli one CLIP.bvh OUT.npz --robot unitree_g1   # on the G1
 ```

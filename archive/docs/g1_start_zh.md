@@ -1,17 +1,19 @@
-# G1 动作重映射与复验
+# G1 历史实验与复验
 
-这份分支合并了 G1 重映射、三种人体缩放、手势跟踪、单侧初值和双手间距实验。原来的 `roto one` 和 `roto.solve` 接口保留。机器人为 Unitree G1，浮动基座和 29 个铰链，输入为单人、可确定地面的平地录制。
+以下命令复现实验期间的缩放、手势跟踪、单侧初值和双手间距对照。日常重映射请从仓库根目录运行 `uv run roto --help`。
+
+机器人为 Unitree G1，浮动基座和 29 个铰链，输入为单人、可确定地面的平地录制。
 
 ## 先选入口
 
 | 要做的事 | 入口 |
 |---|---|
 | 同一段比较三种映射，按缺陷换初值、复验和回退 | `python -m roto.scale` |
-| 一次运行一种固定精修，不重试，比较手部转速和末端精度 | `python studies/g1-wrist-path/gesture.py` |
-| 从默认过程导出按映射和过筛状态分开的 ZIP 与 CSV | `python -m roto.scale.package` |
+| 一次运行一种固定精修，不重试，比较手部转速和末端精度 | `python archive/studies/g1-wrist-path/gesture.py` |
+| 从三尺度实验导出按映射和过筛状态分开的 ZIP 与 CSV | `python -m roto.scale.package` |
 | 做早期 30 Hz 表面点、V0、整轨择优和二阶 DP 的对照 | [初版实验](kinematic_quality.md) |
 
-默认流程与手势实验按原始物理时间重采样到 120 Hz。使用 CPU 求解，独立重放导出结果。验收和求解分开执行。只有选择原重试流程时，重试候选才参与选择。
+三尺度实验与手势实验按原始物理时间重采样到 120 Hz。使用 CPU 求解，独立重放导出结果。验收和求解分开执行。只有选择原重试流程时，重试候选才参与选择。
 
 ## 环境与输入
 
@@ -22,7 +24,7 @@ uv sync --locked --group quality
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 PY=.venv/bin/python
 "$PY" -m roto.scale --help
-"$PY" studies/g1-wrist-path/gesture.py --help
+"$PY" archive/studies/g1-wrist-path/gesture.py --help
 ```
 
 | 数据集 | 用法 | 注意事项 |
@@ -35,7 +37,7 @@ PY=.venv/bin/python
 
 ## 跑一条录制
 
-以下示例把仓库根目录下的 `walk.bvh` 作为 LAFAN1 输入。第一次只对比默认路径与三种空间映射时，增加 `--controls` 可同时保留 plain、firm 和 hierarchy 三个参照。
+以下示例把仓库根目录下的 `walk.bvh` 作为 LAFAN1 输入。对比三种空间映射时，增加 `--controls` 可同时保留 plain、firm 和 hierarchy 三个参照。
 
 ```sh
 "$PY" -m roto.scale walk.bvh --dataset lafan --scales native team r3 \
@@ -50,7 +52,7 @@ PY=.venv/bin/python
 ## 不重试的手势精修
 
 ```sh
-GESTURE=studies/g1-wrist-path/gesture.py
+GESTURE=archive/studies/g1-wrist-path/gesture.py
 "$PY" "$GESTURE" --profile b40 walk.bvh --dataset lafan --out out/g1-b40 --controls
 "$PY" "$GESTURE" --profile q40 walk.bvh --dataset lafan --out out/g1-q40 --controls
 ```

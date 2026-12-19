@@ -112,7 +112,7 @@ The exact parameters for each run are in `settings.json`.
 Use a JSON array. Every record supplies a unique `id`, `split`, `dataset`, relative `path` and the
 file's SHA-256 digest in `sha256`. `group` and `action` label the tables. The accepted `scene` is
 `flat`. Optional `start` and `count` refer to original samples. The sampler in
-[scripts/scale_sample.py](../scripts/scale_sample.py) excludes recordings used in previous manifests
+[archive/scripts/scale_sample.py](../scripts/scale_sample.py) excludes recordings used in previous manifests
 by ID, archive member and file digest. It deliberately includes repeat actions by different LAFAN subjects.
 A split by recording alone cannot establish generalization to unseen subjects or actions.
 
