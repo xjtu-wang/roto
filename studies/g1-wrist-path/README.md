@@ -79,3 +79,39 @@ Report all recordings, the subgroup screened by the original hierarchy and the s
 two endpoint P95 differences from the hierarchy are at most 2 mm. The latter is outcome dependent.
 Compare within each recording before pooling. Include hand angular velocity error, joint jerk,
 pelvis, stance, extrema, short/long branch flags and sustained elbow orientation.
+
+## Apply a single profile
+
+`gesture.py` takes the same file or manifest as `python -m roto.scale`. It generates a
+document-inspired hierarchy seed, projects its velocity, solves the chosen cost directly,
+then verifies the export with the regular checks and with 16 substeps per interval.
+No alternate seed, control run, or best-of decision is needed. This path leaves the standard
+`roto.scale` defaults and existing reports intact. Run in a clean checkout with the same
+G1 assets and environment as in the scale study.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+PY=.venv/bin/python
+GESTURE=studies/g1-wrist-path/gesture.py
+"$PY" "$GESTURE" --profile q40 input.bvh --dataset lafan --out out/gesture
+"$PY" "$GESTURE" --profile b18 motions.json --split test --out out/gestures \
+  --rig path/to/soma_rig.npz --smplx path/to/smplx --workers 4 --scales team r3 --controls
+```
+
+Choose one of the six profiles per run directory. The choices are `b` and `q` for the
+original reduced gradients near each position goal or full quadratic precision, respectively.
+Both remain soft costs. Add `18` or `40` to either code to track chest-relative hand
+velocity with a Gaussian width in milliseconds. For example, `q40` uses quadratic
+position costs plus 40 ms reference filtering. `--controls` adds a separate evaluation
+of the hierarchy already produced for each scale. All profiles use 120 Hz and a
+16-iteration cap. Use `--start` and `--count` in original frames for a single LAFAN
+or AMASS clip. Supply a matching `--rig` for BONES-SEED and `--smplx` for AMASS.
+
+Use `screened.json` and `pending.json` for the file paths, hashes, geometry, errors and
+reasons for review. Only the compact `robot/` exports exclude human data and input paths.
+The internal run tree also contains human motion, mapped goals, solver stages and reports.
+A completed run may contain pending motions. None of the checks measure dynamic balance,
+forces or physical deployment readiness.
+
+The [follow-up protocol](PROTOCOL.md) preselects the comparison of `q40` to the documented
+hierarchy on 24 additional recordings, using the separate grid experiment above.
