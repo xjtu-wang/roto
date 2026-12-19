@@ -1,0 +1,88 @@
+"""Decision gates and window isolation for the optional repair layer."""
+from copy import deepcopy
+
+import numpy as np
+import pytest
+
+import conftest
+from roto import load_robot
+from roto.quality.accept import GUARDS, compare, windows
+from roto.quality.constraints import Modules, Rows
+from roto.quality.files import export
+from roto.quality.refine import Refiner
+from roto.quality.source import file_hash, read
+from roto.quality.verify import Verifier
+
+
+def report(events):
+    return dict(policy="fixed", clip="one", metrics=dict.fromkeys(GUARDS, 0.), peaks=[], supports=[], frames=90,
+                source_orders=[], source_contacts=[], events=events)
+
+
+def event(frame, value=2.):
+    return dict(id=str(frame), start=frame - 1, stop=frame, peak=frame, value=value, part="foot",
+                kind="ground", confidence=.95)
+
+
+def test_moving_deleting_and_weakening_the_same_defect():
+    a = report([event(25)])
+    test = lambda y: compare(a, a, y, a["events"])["accepted"]  # noqa: E731
+    assert not test(a)
+    assert not test(report([event(20, 1.2)]))
+    assert not test(report([event(25, 1.98)]))
+    assert test(report([event(25, 1.25)]))
+    assert test(report([]))
+    wrong = report([])
+    wrong["policy"] = "different"
+    with pytest.raises(ValueError):
+        test(wrong)
+
+
+def test_cumulative_guard_and_window_merging():
+    a = report([event(2), event(18), event(60)])
+    b = deepcopy(a)
+    b["metrics"]["end_p95_mm"] = 3.
+    c = report([])
+    c["metrics"]["end_p95_mm"] = 5.
+    assert compare(b, b, c, b["events"])["accepted"]
+    assert not compare(a, b, c, b["events"])["accepted"]
+    w = windows(a, 30.)
+    assert [(x["first"], x["last"]) for x in w] == [(0, 26), (51, 68)]
+    contact = event(40)
+    contact.update(kind="slip", evidence=dict(start=30, stop=80))
+    assert windows(report([contact]), 30.)[0]["last"] == 88
+
+
+def test_sparse_rows_share_a_contact_anchor():
+    rows = Rows(6)
+    rows.add([(0, np.eye(2)), (4, -np.eye(2))], [0., 0.], [0., 0.])
+    rows.add([(2, np.eye(2)), (4, -np.eye(2))], [0., 0.], [0., 0.])
+    m, _, _ = rows.build()
+    np.testing.assert_allclose(m @ np.tile([.1, .2], 3), 0.)
+
+
+def test_sqp_window_holds_exterior_and_does_not_create_hard_violations(tmp_path):
+    pytest.importorskip("osqp")
+    f = conftest.write_fixture_bvh(tmp_path / "f.bvh")
+    robot = load_robot("unitree_g1")
+    motion = read(dict(dataset="boneseed", scene="flat", id="f", path=f.name, sha256=file_hash(f)),
+                  tmp_path, robot, rig=conftest.RIG)
+    q = np.tile(robot.bind_qpos, (len(motion.time), 1))
+    q[:, 2] = .796
+    path = tmp_path / "start.npz"
+    export(path, q, motion, robot, {})
+    v = Verifier(robot, motion)
+    old = v.check(path)
+    refiner = Refiner(v, old, 7, 12, Modules(True, True, True, True, True))
+    patch, log = refiner.solve(max_iter=2)
+    assert any(h["accepted"] for h in log)
+    assert len(refiner.tasks.anchors) > 0
+    np.testing.assert_array_equal(patch[:7], v.r.q[:7])
+    np.testing.assert_array_equal(patch[13:], v.r.q[13:])
+    end = tmp_path / "end.npz"
+    export(end, patch, motion, robot, {}, frozen=(path, 7, 12))
+    check = v.check(end)
+    assert not {e["kind"] for e in check["events"]} & {"velocity", "limit", "tendon", "ground", "self"}
+    with np.load(end) as z, np.load(path) as b:
+        np.testing.assert_array_equal(z["qpos"][:7], b["qpos"][:7])
+        np.testing.assert_array_equal(z["qpos"][13:], b["qpos"][13:])

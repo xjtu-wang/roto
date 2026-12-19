@@ -34,11 +34,17 @@ def load(path):
     return json.loads(Path(path).read_text())
 
 
-def export(path, q, motion, robot, info):
+def export(path, q, motion, robot, info, *, frozen=None):
     """Recompute velocity after quantization, keeping the original five ROTO fields."""
     m = kin.load_model(robot.model_path)
     name = motion.meta["record"]["id"]
     p = canonical(q).astype(np.float32)
+    if frozen is not None:
+        old, left, right = frozen
+        with np.load(old, allow_pickle=False) as archive:
+            previous = archive["qpos"]
+        p[:left] = previous[:left]
+        p[right + 1:] = previous[right + 1:]
     write_npz(path, qpos=p, fps=np.float64(motion.source.fps), stem=name, time=motion.time,
               qvel=velocities(p.astype(float), motion.time), source_frame=motion.source_frame,
               joint_names=np.asarray([m.joint(j).name for j in range(m.njnt)]),
