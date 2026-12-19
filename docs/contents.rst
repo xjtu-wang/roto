@@ -13,6 +13,7 @@ roto documentation
    output
    formulation
    kinematic_quality
+   g1_scale
    development
    gallery
    api
