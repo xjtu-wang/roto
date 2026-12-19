@@ -8,6 +8,7 @@ from ..quality.evidence import Evidence, Policy, derivative, smooth, unit
 from ..quality.verify import CHAINS, angle
 from .guard import ENDS, LIMBS, confidence
 from .local import source_chain
+from .salience import Prominence
 from .soft import SoftSolver, Weights, radial
 from .targets import BODIES, LENGTHS
 
@@ -33,6 +34,7 @@ class MotionCost:
     adaptive: float = 0.
     height: float = 0.           # additional world-Z precision on the same anatomical base
     rate: float = 0.             # smooth hinge-rate cost relative to instantaneous source activity
+    prominence: float = 0.       # one-sided deficit on spatial changes at source event frames
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -127,6 +129,7 @@ class MotionSolver(SoftSolver):
             self.prior = seed[:, 7:].copy()
             self.trust = confidence(robot, mapping, human, seed, bend=cost.bend)
         evidence = Evidence(human, robot, Policy())
+        self.prominence = Prominence(robot, self.model, evidence, mapping, cost.prominence) if cost.prominence else None
         self.trajectory = np.empty((self.T, 12))
         self.jac = np.empty((self.T, 12, self.nv))
         desired = smooth(self.goal, self.fps, cost.slow) if cost.slow else self.goal
@@ -153,6 +156,8 @@ class MotionSolver(SoftSolver):
 
     def frame(self, t, qt, with_jac, coll_cutoff=collision.DISTMAX):
         fr = super().frame(t, qt, with_jac, coll_cutoff)
+        if self.prominence is not None:
+            self.prominence.observe(t, self.data, fr.bj if with_jac else None)
         self.trajectory[t] = self.data.xpos[self.end_bodies].ravel()
         if with_jac:
             self.jac[t] = fr.bj.jacp[self.end_bodies].reshape(-1, self.nv)
@@ -211,6 +216,8 @@ class MotionSolver(SoftSolver):
 
     def _pass(self, q, with_jac, delta, coll_cutoff):
         stages, c, terms = super()._pass(q, with_jac, delta, coll_cutoff)
+        if self.prominence is not None:
+            terms.point += self.prominence.apply(stages if with_jac else None)
         if self.temporal is not None:
             terms.smooth += .5 * np.sum((self.temporal-self.lam) * c**2)
         if self.motion_cost.rate and self.T > 1:
@@ -269,6 +276,8 @@ COSTS["level"] = replace(COSTS["match"], height=15100.)
 COSTS["rate"] = replace(COSTS["axis"], rate=.12)
 COSTS["pace"] = replace(COSTS["match"], rate=.12)
 COSTS["damped"] = replace(COSTS["match"], rate=.36)
+COSTS["peaks"] = replace(COSTS["damped"], prominence=4500.)
+COSTS["peaks2"] = replace(COSTS["damped"], prominence=15000.)
 
 
 def ablations(cost):
@@ -302,6 +311,8 @@ def ablations(cost):
         variants.update(height=replace(cost, height=0.))
     if cost.rate:
         variants.update(rate=replace(cost, rate=0.))
+    if cost.prominence:
+        variants.update(prominence=replace(cost, prominence=0.))
     return variants
 
 
