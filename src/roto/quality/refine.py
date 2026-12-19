@@ -31,6 +31,7 @@ def constrained_step(hessian, gradient, matrix, lo, hi, deadline):
         cones.append(clarabel.NonnegativeConeT(len(b) - neq))
     options = clarabel.DefaultSettings()
     options.verbose = False
+    options.direct_solve_method = "qdldl"
     options.max_threads = 1
     options.max_iter = 60
     remaining = deadline - time.perf_counter()
@@ -164,7 +165,11 @@ class Refiner:
             else:
                 hard.add([(i, identity)], np.zeros(D), np.zeros(D))
             if t < T - 1 and (self.active[t] or self.active[t + 1]):
-                hard.add([(i, -hinge), (i + D, hinge)], st.vel_lo, st.vel_hi)
+                # The two trust boxes imply most velocity rows. Retain every row that could bind, also at seams.
+                width = delta * (self.taper[t] + self.taper[t + 1])
+                keep = (st.vel_lo >= -width) | (st.vel_hi <= width)
+                if keep.any():
+                    hard.add([(i, -hinge[keep]), (i + D, hinge[keep])], st.vel_lo[keep], st.vel_hi[keep])
                 if st.con_C is not None and len(st.con_C):
                     soft.add([(i, st.con_C), (i + D, st.con_D)], st.con_grad / st.con_curv, st.con_curv)
             if 0 < t < T - 1:
@@ -215,7 +220,8 @@ class Refiner:
                     log.update(accepted=True, alpha=alpha, loss=loss, violation_m=bad,
                                max_step=float(alpha * np.abs(dq).max()))
                     break
-            if log["accepted"] and log["max_step"] < 2.e-4:
+            if log["accepted"] and (log["max_step"] < 2.e-4 or (
+                    bad <= HARD_TOL and old_bad <= HARD_TOL and old_loss - loss < 1.e-5 * abs(old_loss))):
                 break
             delta = min(delta * 1.3, .18) if log["accepted"] and alpha == 1 else delta * .55
             if delta < .001:

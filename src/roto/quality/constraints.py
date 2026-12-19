@@ -49,6 +49,7 @@ class Modules:
     peaks: bool = False      # V5
     relations: bool = False  # V6
     weight: float = 1.
+    endpoints: bool = False
 
 
 def activity_weights(motion, adaptive):
@@ -109,6 +110,13 @@ class Tasks:
         self.n = self.a0 + 2 * len(self.contacts)
         self.previous = previous
         self.weights = activity_weights(verifier.motion, modules.adaptive)[begin:end]
+        self.ends = []
+        if modules.endpoints:
+            for part in ("wrist_yaw", "ankle_roll"):
+                for side in SIDES:
+                    name = f"{side}_{part}_link"
+                    mask = solver.body_names == name
+                    self.ends.append((name, solver.slot_local[mask].mean(0), solver.targets[:, mask].mean(1)))
 
     def eval(self, q, linear):
         """Return nonlinear loss and, on a linearization, residual rows (Jacobian, target, precision).
@@ -118,6 +126,10 @@ class Tasks:
         """
         self.fk, self.rows, self.value = Kinematics(self.sv, q, linear), Rows(self.n) if linear else None, 0.
         self.anchors = []
+        for name, local, target in self.ends:
+            for t, goal in enumerate(target):
+                p, j = self.fk.point(t, name, local)
+                self.ls([(t * self.sv.nv, j)], goal - p, 240.)
         if self.m.support:
             self.support()
         if self.m.peaks:

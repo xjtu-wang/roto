@@ -57,7 +57,8 @@ def local_path(refiner, part):
 
 def settings(category, weight=1.):
     return Modules(geometry=True, support=category == "support", adaptive=category == "jitter",
-                   peaks=category == "peak", relations=category == "relations", weight=weight)
+                   peaks=category == "peak", relations=category == "relations", weight=weight,
+                   endpoints=category in ("endpoint", "support", "relations", "peak"))
 
 
 def summarize_events(original, final, attempted):

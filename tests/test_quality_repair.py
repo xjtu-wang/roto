@@ -88,7 +88,7 @@ def test_sqp_window_holds_exterior_and_does_not_create_hard_violations(tmp_path)
     export(path, q, motion, robot, {})
     v = Verifier(robot, motion)
     old = v.check(path)
-    refiner = Refiner(v, old, 7, 12, Modules(True, True, True, True, True))
+    refiner = Refiner(v, old, 7, 12, Modules(True, True, True, True, True, endpoints=True))
     patch, log = refiner.solve(max_iter=2)
     assert any(h["accepted"] for h in log)
     assert len(refiner.tasks.anchors) > 0
