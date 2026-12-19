@@ -63,14 +63,12 @@ def banded_step(H, g, hinges, smooth, damping):
 
 class Hierarchy:
     """Three elastic priorities on one tangent step. Re-evaluate FK only after all levels have been solved."""
-    def __init__(self, r, team, cfg=Settings()):
-        if team.name != "team":
-            raise ValueError("this control uses the team mapping")
+    def __init__(self, r, mapping, cfg=Settings()):
         self.cfg = cfg
-        self.sv = sv = Solver(problem_from_source(team.motion.source, r), SqpConfig(coll_margin=.001))
+        self.sv = sv = Solver(problem_from_source(mapping.motion.source, r), SqpConfig(coll_margin=.001))
         self.body = np.array([sv.model.body(n).id for n in BODIES])
-        self.target = team.xyz[:, JOINT_IDS]
-        self.rot = team.filtered_rotations(cfg.orientation_s)
+        self.target = mapping.xyz[:, JOINT_IDS]
+        self.rot = mapping.filtered_rotations(cfg.orientation_s)
         self.arm = unit(self.target[:, 10:12] - self.target[:, 8:10])
         self.cache = ocp.DenseCache()
         self.seed = np.random.default_rng(cfg.seed)
@@ -236,9 +234,10 @@ class Hierarchy:
         return q, history
 
 
-def run(record, args):
+def run(record, args, scale="team"):
     root = args.out / record["id"]
-    folder = root / "team"
+    folder = root / scale
+    folder.mkdir(parents=True, exist_ok=True)
     spec = load(root / "input.json")
     if spec["input_record"] != record:
         raise ValueError("manifest mismatch")
@@ -247,7 +246,8 @@ def run(record, args):
     dest, file = folder / "hierarchy.json", folder / "hierarchy.npz"
     if dest.exists():
         cached = load(dest)
-        if (any(cached.get(k) != v for k, v in key.items()) or cached["output_sha256"] != file_hash(file)
+        if (cached["scale"] != scale or any(cached.get(k) != v for k, v in key.items())
+                or cached["output_sha256"] != file_hash(file)
                 or cached.get("initial_sha256") != file_hash(folder / "hierarchy-start.npz")):
             raise FileExistsError("incompatible reference or output")
         return dict(clip=record["id"], reused=True)
@@ -255,25 +255,28 @@ def run(record, args):
     if m.source.fps != 120.:
         raise ValueError("the documentation control requires 120 Hz")
     start = perf_counter()
-    solver = Hierarchy(r, construct(m, r)["team"], cfg)
+    solver = Hierarchy(r, construct(m, r)[scale], cfg)
     q0, init = solver.start()
     tic = perf_counter()
     q, history = solver.refine(q0)
     elapsed = perf_counter() - tic
     write_npz(folder / "hierarchy-start.npz", qpos=q0)
-    export(file, q, m, r, {**key, "method": "document-inspired hierarchy control", "scale": "team"})
+    export(file, q, m, r, {**key, "method": "document-inspired hierarchy control", "scale": scale})
     dump(dest, dict(**key, warm_s=tic-start, solve_s=elapsed, output_sha256=file_hash(file),
                     initial_sha256=file_hash(folder / "hierarchy-start.npz"),
-                    initial=init, history=history, method="hierarchy", scale="team"))
-    return dict(clip=record["id"], warm=round(tic-start, 2), lm=round(elapsed, 2), failed_qps=init["failed_qps"])
+                    initial=init, history=history, method="hierarchy", scale=scale))
+    return dict(clip=record["id"], scale=scale, warm=round(tic-start, 2), lm=round(elapsed, 2),
+                failed_qps=init["failed_qps"])
 
 
 def main():
-    args = parser().parse_args()
+    p = parser()
+    p.set_defaults(scales=("team",))
+    args = p.parse_args()
     args.version = versions(robot())
     if args.version["git_dirty"]:
         raise RuntimeError("use a clean checkout")
-    execute(run, [(r, args) for r in records(args)], args.workers)
+    execute(run, [(r, args, s) for r in records(args) for s in args.scales], args.workers)
 
 
 if __name__ == "__main__":

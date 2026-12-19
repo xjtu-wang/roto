@@ -2,6 +2,7 @@
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
 import conftest
 from roto import kin, load_robot
@@ -26,7 +27,8 @@ def test_banded_matches_dense_with_free_base():
     np.testing.assert_allclose(actual.ravel(), ref, rtol=1e-10, atol=1e-10)
 
 
-def test_priorities_and_smoother(tmp_path):
+@pytest.mark.parametrize("scale", ["team", "r3", "native"])
+def test_priorities_and_smoother(tmp_path, scale):
     bvh = conftest.write_fixture_bvh(tmp_path / "a.bvh")
     r = load_robot("unitree_g1")
     row = dict(dataset="boneseed", path=bvh.name, sha256=file_hash(bvh), id="test", scene="flat")
@@ -36,7 +38,7 @@ def test_priorities_and_smoother(tmp_path):
     m = replace(m, joints=m.joints[cut], frames=m.frames[cut], source_frame=m.source_frame[cut],
                 source=replace(s, targets=s.targets[cut], normal_targets=s.normal_targets[cut],
                                heel=s.heel[cut], toe=s.toe[cut]))
-    solver = Hierarchy(r, construct(m, r)["team"], Settings(starts=2, first_iters=4, arm_iters=1, iterations=4))
+    solver = Hierarchy(r, construct(m, r)[scale], Settings(starts=2, first_iters=4, arm_iters=1, iterations=4))
     q, first = solver.start()
     assert first["qps"] > 3 * len(q)
     sv = solver.sv
