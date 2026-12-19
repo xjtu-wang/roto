@@ -116,3 +116,39 @@ def test_earlier_opposite_turn_cannot_hide_later_transferred_error():
         assert (envelope(new, fps) <= envelope(old, fps)+1.e-6).all()
         assert signed_migration(old, new, fps)
         assert not signed_migration(old, old, fps)
+
+def test_integrated_twist_matches_interval_sums_and_signed_cancellation():
+    from roto.scale.spin import integrated_twist
+
+    # Equal absolute travel in both arms. Only the left makes a sustained signed excursion.
+    for fps in (30, 60, 120):
+        n = round(.4*fps)
+        rates = np.full((n, 2), 5.)
+        rates[n//2:, 1] *= -1.
+        valid = np.ones_like(rates, dtype=bool)
+        val, grad, bound = integrated_twist(rates, valid, fps, 7.)
+        np.testing.assert_allclose(val, .5*7.*1.4**2)
+        np.testing.assert_allclose(grad[:, 0], 7.*1.4/fps)
+        np.testing.assert_allclose(grad[:, 1], 0.)
+        np.testing.assert_allclose(bound[:, 0], 7.*n/fps**2)
+        valid[n//2, 0] = False
+        assert integrated_twist(rates, valid, fps, 7.)[0] == 0.
+        assert integrated_twist(rates[:-1], valid[:-1], fps, 7.)[0] == 0.
+
+
+def test_integrated_twist_gradient_and_diagonal_bound():
+    from roto.scale.spin import integrated_twist
+
+    rng = np.random.default_rng(3479)
+    rate = rng.normal(size=(193, 2)) * 2. + (3., -2.)
+    valid = rng.random(rate.shape) > .005
+    def score(x):
+        return integrated_twist(x, valid, 120., 7.)
+
+    value, grad, bound = score(rate)
+    assert value > 0. and bound.min() >= 0.
+    for direction in (np.ones_like(rate), rng.normal(size=rate.shape), rng.normal(size=rate.shape)):
+        eps = 1.e-5
+        plus, minus = score(rate+eps*direction), score(rate-eps*direction)
+        np.testing.assert_allclose((plus[0]-minus[0])/(2.*eps), np.sum(grad*direction), rtol=1.e-7)
+        assert ((plus[1]-minus[1])*direction).sum()/(2.*eps) <= (bound*direction**2).sum()+1.e-7

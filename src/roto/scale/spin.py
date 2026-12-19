@@ -36,6 +36,34 @@ def human_twist(motion):
     return angle, valid
 
 
+def integrated_twist(rate, valid, fps, precision, *, deadband=.6):
+    """Penalize sustained signed disagreement, allowing small wrist/shoulder timing differences.
+
+    Integrate the rate *before* taking the magnitude. Windows spanning an unknown increment carry
+    no evidence. For a length L, (sum d_i)^2 <= L sum d_i^2 gives a diagonal curvature bound in
+    interval rates. The exact gradient and this bound use the existing consecutive-frame OCP blocks.
+    """
+    lengths = sorted({max(1, round(s*fps)) for s in (.4, .9, 1.6) if round(s*fps) <= len(rate)})
+    grad = np.zeros((len(rate)+1, rate.shape[1]))
+    diag = np.zeros_like(grad)
+    if not lengths or not precision:
+        return 0., grad[1:], diag[1:]
+    path = np.zeros_like(grad)
+    gaps = np.zeros_like(grad, dtype=int)
+    np.cumsum(np.where(valid, rate, 0.) / fps, axis=0, out=path[1:])
+    np.cumsum(~valid, axis=0, out=gaps[1:])
+    w = precision / len(lengths)
+    value = 0.
+    for n in lengths:
+        turn = path[n:]-path[:-n]
+        error = np.where(gaps[n:] == gaps[:-n], turn-np.clip(turn, -deadband, deadband), 0.)
+        value += .5*w*np.sum(error**2)
+        for array, v in ((grad, (w/fps)*error), (diag, (w*n/fps**2)*(error != 0.))):
+            array[:-n] += v
+            array[n:] -= v
+    return float(value), np.cumsum(grad[:-1], axis=0), np.maximum(0., np.cumsum(diag[:-1], axis=0))
+
+
 class ArmSpin:
     """Adjacent FK frames and exact two-frame Jacobians for the signed angular-rate residual."""
     def __init__(self, model, motion):
@@ -70,7 +98,8 @@ class ArmSpin:
 
     def residual(self, with_jac):
         theta, angular, direction, delta, valid = increments(self.frames, self.axis)
-        weight = (self.valid & valid).astype(float)
+        self.observable = self.valid & valid
+        weight = self.observable.astype(float)
         rate = weight*(self.fps*theta - self.target)
         if not with_jac:
             return rate, None, None
