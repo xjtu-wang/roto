@@ -1,0 +1,117 @@
+"""Whole-motion improvements on G1 scale targets, sharing ROTO's kinematics and hard constraints."""
+from dataclasses import dataclass
+
+import numpy as np
+
+from .. import collision
+from ..quality.evidence import Evidence, Policy, smooth, unit
+from .soft import SoftSolver, Weights
+from .targets import BODIES, LENGTHS
+
+
+@dataclass(frozen=True)
+class MotionCost:
+    tracking: Weights
+    horizon_s: float = .032      # convert velocity residuals into position residuals
+    direction: float = 340.      # metric precision on each oriented arm segment
+    proximity: float = 2400.     # preserve near-contact relationships in the original recording
+    slow: float = .018          # smooth the velocity reference only
+    gap_m: float = .012
+
+    def __post_init__(self):
+        for k, v in vars(self).items():
+            if k != "tracking" and (not np.isfinite(v) or v < 0):
+                raise ValueError("invalid motion cost")
+
+
+def add_interval(stage, left, right, error, precision):
+    """OCP uses target minus current for the gradient and the Jacobian of the actual displacement."""
+    if stage.con_C is None:
+        stage.con_C = -left
+        stage.con_D = right
+        stage.con_grad = precision * error
+        stage.con_curv = precision
+    else:
+        stage.con_C = np.vstack((stage.con_C, -left))
+        stage.con_D = np.vstack((stage.con_D, right))
+        stage.con_grad = np.concatenate((stage.con_grad, precision * error))
+        stage.con_curv = np.concatenate((stage.con_curv, precision))
+
+
+class MotionSolver(SoftSolver):
+    """Joint accuracy, motion fidelity, source contacts and time derivatives in one trajectory SQP."""
+    def __init__(self, robot, mapping, cost, *, human, max_iter=20):
+        super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
+        self.motion_cost = cost
+        evidence = Evidence(human, robot, Policy())
+        self.trajectory = np.empty((self.T, 12))
+        self.jac = np.empty((self.T, 12, self.nv))
+        desired = smooth(self.goal, self.fps, cost.slow) if cost.slow else self.goal
+        self.travel = np.diff(desired, axis=0).reshape(-1, 12)
+        # Avoid forcing a planted foot to follow the source ankle's XY velocity through a pivot.
+        strength = evidence.confidence.max(axis=2)
+        confidence = np.maximum(strength[1:], strength[:-1])
+        weights = np.full((self.T - 1, 4, 3), (self.fps * cost.horizon_s) ** 2) * self.precision[None, :, None]
+        weights[:, 2:, :2] *= (1. - .95 * confidence[:, :, None])
+        self.travel_w = weights.reshape(-1, 12)
+        self.arm_bodies = np.array([self.model.body(n).id for n in BODIES[8:14]])
+        p = human.joints
+        directions = np.concatenate([LENGTHS[0] * unit(p[:, 18:20] - p[:, 16:18]),
+                                     LENGTHS[1] * unit(p[:, 20:22] - p[:, 18:20])], axis=1)
+        self.arm = smooth(directions, self.fps, .022)
+        self.touch = [[] for _ in range(self.T)]
+        if cost.proximity:
+            for a, b, name in evidence.touch:
+                d, i, j = evidence.pairs[name]
+                ramp = .07 * self.fps
+                for t in range(a, b + 1):
+                    w = min(1., (t - a + 1) / ramp, (b - t + 1) / ramp)
+                    self.touch[t].append((i[t], j[t], d[t] + cost.gap_m, w * cost.proximity))
+
+    def frame(self, t, qt, with_jac, coll_cutoff=collision.DISTMAX):
+        fr = super().frame(t, qt, with_jac, coll_cutoff)
+        self.trajectory[t] = self.data.xpos[self.end_bodies].ravel()
+        if with_jac:
+            self.jac[t] = fr.bj.jacp[self.end_bodies].reshape(-1, self.nv)
+        w = self.motion_cost.direction
+        if w:
+            arm = self.data.xpos[self.arm_bodies]
+            err = (arm[2:] - arm[:-2] - self.arm[t]).ravel()
+            fr.point += .5 * w * float(err @ err)
+            if with_jac:
+                jac = fr.bj.jacp[self.arm_bodies]
+                J = (jac[2:] - jac[:-2]).reshape(-1, self.nv)
+                fr.g += w * (J.T @ err)
+                fr.H += w * (J.T @ J)
+        for i, j, d, weight in self.touch[t]:
+            delta = fr.p_s[i] - fr.p_s[j]
+            gap = np.linalg.norm(delta)
+            if gap <= d:
+                continue
+            fr.point += .5 * weight * (gap - d)**2
+            if with_jac:
+                J = (delta / gap) @ (fr.J_s[i] - fr.J_s[j])
+                fr.g += weight * (gap - d) * J
+                fr.H += weight * np.outer(J, J)
+        return fr
+
+    def _pass(self, q, with_jac, delta, coll_cutoff):
+        stages, c, terms = super()._pass(q, with_jac, delta, coll_cutoff)
+        if self.motion_cost.horizon_s > 0.:
+            diff = self.travel - np.diff(self.trajectory, axis=0)
+            terms.smooth += .5 * np.sum(self.travel_w * diff**2)
+            if with_jac:
+                for i in range(self.T - 1):
+                    add_interval(stages[i], self.jac[i], self.jac[i + 1], diff[i], self.travel_w[i])
+        return stages, c, terms
+
+
+# Solve all levels from the identified seed under the same mapping and clock.
+COSTS = {
+    "motion": MotionCost(Weights(12000., 24000., stance_xy=2400., stance_z=22000.,
+                                 smoothness=3., root_smoothness=2.)),
+    "precise": MotionCost(Weights(28000., 44000., stance_xy=4600., stance_z=35000.,
+                                  smoothness=5., root_smoothness=3.), .028, 520., 5000.),
+    "steady": MotionCost(Weights(10000., 18000., stance_xy=3600., stance_z=30000.,
+                                 smoothness=7., root_smoothness=3.), .05, 550., 4200.),
+}
