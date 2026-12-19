@@ -44,3 +44,25 @@ def test_actual_redundant_seeds_have_distinct_joints():
     for p in paths:
         np.testing.assert_array_equal(p[:, 29:], q[nodes, 29:])
         assert sv.limit_violation(p[:, 7:]).max() <= 1.e-7
+
+
+def test_high_confidence_on_wrong_stationary_branch_is_unsafe():
+    from roto.scale.counterfactual import elbow_pair
+    from roto.scale.guard import bend_discrepancy
+    from roto.scale.motion import COSTS, MotionSolver
+    r = load_robot("unitree_g1")
+    truth, other = elbow_pair(r, n=41)
+    target = known(r, truth)
+    ref = target.xyz[:, [16, 18, 20]]
+    collinear = ref.copy()
+    collinear[:, 1] = .5 * (ref[:, 0] + ref[:, 2])
+    np.testing.assert_array_equal(bend_discrepancy(ref, collinear), 0.)
+    trust, delta = {}, {}
+    for name in ("prior", "aware"):
+        s = MotionSolver(r, target, COSTS[name], human=target.motion, seed=other)
+        trust[name] = s.trust[20, 15]
+        delta[name] = s.evaluate(other).merit(s.cfg) - s.evaluate(truth).merit(s.cfg)
+    assert trust["prior"] > .99 and trust["aware"] < .1
+    assert delta["prior"] < 0. < delta["aware"]
+    matched = MotionSolver(r, target, COSTS["aware"], human=target.motion, seed=truth)
+    assert matched.trust[20, 15] > .99

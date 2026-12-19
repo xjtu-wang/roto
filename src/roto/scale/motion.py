@@ -24,6 +24,9 @@ class MotionCost:
     wrist_axis: float = 0.
     ankle_axis: float = 0.
     branch: float = 0.
+    bend: bool = False
+    clearance: float = .010
+    shoulder: float = 1.
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -49,6 +52,8 @@ class MotionSolver(SoftSolver):
     """Joint accuracy, motion fidelity, source contacts and time derivatives in one trajectory SQP."""
     def __init__(self, robot, mapping, cost, *, human, seed=None, max_iter=20):
         super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
+        if cost.shoulder != 1. or cost.clearance != self.cfg.coll_margin:
+            self.surface_balance(cost.clearance, cost.shoulder)
         self.motion_cost = cost
         self.root = mapping.xyz[:, 0]
         self.body_ids = np.array([self.model.body(n).id for n in BODIES[:2]])
@@ -65,7 +70,7 @@ class MotionSolver(SoftSolver):
             if seed is None or seed.shape != (self.T, self.model.nq):
                 raise ValueError("branch protection requires the full initialization")
             self.prior = seed[:, 7:].copy()
-            self.trust = confidence(robot, mapping, human, seed)
+            self.trust = confidence(robot, mapping, human, seed, bend=cost.bend)
         evidence = Evidence(human, robot, Policy())
         self.trajectory = np.empty((self.T, 12))
         self.jac = np.empty((self.T, 12, self.nv))
@@ -168,6 +173,12 @@ COSTS = {
 COSTS["axis"] = replace(COSTS["body"], wrist_axis=12., ankle_axis=35.)
 COSTS["prior"] = replace(COSTS["body"], branch=5.)
 COSTS["guard"] = replace(COSTS["axis"], branch=5.)
+COSTS["aware"] = replace(COSTS["prior"], bend=True)
+COSTS["swing"] = replace(COSTS["guard"], bend=True)
+COSTS["softarm"] = replace(COSTS["axis"], shoulder=.15)
+COSTS["narrow"] = replace(COSTS["axis"], clearance=.002)
+COSTS["balance"] = replace(COSTS["axis"], shoulder=.15, clearance=.002)
+COSTS["guided"] = replace(COSTS["balance"], branch=5., bend=True)
 
 
 def ablations(cost):
@@ -186,7 +197,13 @@ def ablations(cost):
     if cost.wrist_axis or cost.ankle_axis:
         variants.update(axis=replace(cost, wrist_axis=0., ankle_axis=0.))
     if cost.branch:
-        variants.update(prior=replace(cost, branch=0.))
+        variants.update(prior=replace(cost, branch=0., bend=False))
+    if cost.bend:
+        variants.update(bend=replace(cost, bend=False))
+    if cost.clearance != .010:
+        variants.update(narrow=replace(cost, clearance=.010))
+    if cost.shoulder != 1.:
+        variants.update(softarm=replace(cost, shoulder=1.))
     return variants
 
 
