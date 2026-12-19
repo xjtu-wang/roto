@@ -1,5 +1,4 @@
-"""The quickstart: examples/synthetic_source.py solves without data, examples/quickstart.py solves the fixture clip on
-the test rig; the README and the docs hold both verbatim, the package docstring the second."""
+"""Check the archived quickstart text and run both low-level examples."""
 import os
 import re
 import shutil
@@ -8,19 +7,20 @@ import sys
 import textwrap
 
 import conftest
-import roto
+from roto import archive
 from roto.retarget.problem import REPO_ROOT
 
-QUICKSTART = REPO_ROOT / "examples" / "quickstart.py"
-SYNTHETIC = REPO_ROOT / "examples" / "synthetic_source.py"
+QUICKSTART = REPO_ROOT / "archive/examples" / "quickstart.py"
+SYNTHETIC = REPO_ROOT / "archive/examples" / "synthetic_source.py"
 
 
 def test_every_copy_of_the_quickstart_is_the_example():
     for example in (SYNTHETIC, QUICKSTART):
         code = example.read_text()
-        for page in ("README.md", "docs/index.md", "docs/quickstart.md"):
-            assert code in re.findall(r"```python\n(.*?)```", (REPO_ROOT / page).read_text(), re.S), (example, page)
-    assert textwrap.indent(QUICKSTART.read_text(), "    ") in roto.__doc__
+        for page in ("README-original.md", "docs/index.md", "docs/quickstart.md"):
+            markdown = (REPO_ROOT / "archive" / page).read_text()
+            assert code in re.findall(r"```python\n(.*?)```", markdown, re.S), (example, page)
+    assert textwrap.indent(QUICKSTART.read_text(), "    ") in archive.__doc__
 
 
 def test_the_synthetic_example_solves_without_data():

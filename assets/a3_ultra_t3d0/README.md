@@ -30,7 +30,7 @@ keep that notice when redistributing. `retarget_slots.npz` and `soma_targets.npz
 - Each hand is one convex hull of its palm and finger meshes on `<side>_wrist_yaw_Link` (`tools/build_hand_hull.py`):
   extent 127.4 x 120.9 x 85.9 mm. The hull is the visual mesh of the hand and the source of its collider.
 - 32 collision geoms, one convex hull per body (`tools/build_colliders.py`, the collider rule of
-  [docs/robots.md](../../docs/robots.md#collision-geometry)). Those of the waist roll and ankle pitch links collide
+  [docs/robots.md](../../archive/docs/robots.md#collision-geometry)). Those of the waist roll and ankle pitch links collide
   with no geom. 352 self-collision pairs.
 - The bind pose has all hinges at zero except shoulder roll ±π/2 and elbow π/2, root at (0, 0, 1.3).
 
@@ -38,7 +38,7 @@ keep that notice when redistributing. `retarget_slots.npz` and `soma_targets.npz
 
 `<A3 checkout>` is a checkout of AgibotTech/A3-A3U-robot-model at the commit above, and `<PARC checkout>` one of
 [PARC](https://github.com/mshoe/PARC) at commit `846ed98`. `<SOMA rig>` is the rig of `roto prepare` at the uniform
-shape of BONES-SEED ([docs/installation.md](../../docs/installation.md#soma-rig)); the shipped SOMA binding is the run
+shape of BONES-SEED ([docs/installation.md](../../archive/docs/installation.md#soma-rig)); the shipped SOMA binding is the run
 on its T-pose. A rig that differs from it, even by 0.03 mm at the skin, can bind other slots.
 
 ```
@@ -58,7 +58,7 @@ uv run --no-project --python 3.12 --with-requirements tools/bind_requirements.tx
 ```
 
 The commands run from the checkout. `bind_robot.py` runs in its own environment
-([docs/robots.md](../../docs/robots.md#adding-a-robot)).
+([docs/robots.md](../../archive/docs/robots.md#adding-a-robot)).
 
 `freeze_fingers.py` poses the fingers of the upstream MJCF and copies the upstream hand geoms whose meshes the retarget
 MJCF declares; the upstream wrist cameras (`<side>_hand_camera_Link`) are not among them, so the hand hulls hold the
@@ -67,5 +67,5 @@ palm and fingers only. `build_retarget_slots.py` writes the model file, the bind
 writes the slots of the final model into both npz, the second writes `parc_targets.npz`. Each call trains its correspondence
 on the CPU with the seed given (default 0), so two runs give the same bytes. The SOMA binding uses seed 4, the
 best-scoring draw of the seeds 0 to 4 that passes the test suite: seed 2 scores best but fails
-`test_two_warm_starts_in_one_basin_give_one_solution` ([docs/robots.md](../../docs/robots.md#provenance)). The
+`test_two_warm_starts_in_one_basin_give_one_solution` ([docs/robots.md](../../archive/docs/robots.md#provenance)). The
 shipped model and floor samples are builds under MuJoCo 4.0.1, the outputs of `bind_robot.py` under MuJoCo 3.3.7 with torch 2.4.1.

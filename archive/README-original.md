@@ -1,0 +1,201 @@
+> Historical guide for the [pre-release tree](https://github.com/xjtu-wang/roto/tree/476036e0e1ff9c52d9afb548d1c391e82101ac10). See the [archive index](README.md) for current paths.
+
+# roto
+
+[![roto and four other retargeters on the same clips, on the G1 and the A3](docs/_static/roto_gallery.webp)](docs/gallery.md)
+
+roto retargets human motion onto MuJoCo humanoid robots. It solves each clip as one trajectory optimization over the
+robot joint positions at every frame, with one sequential quadratic programming (SQP) solve over the whole clip.
+Joint ranges, the ranges of the MJCF's limited fixed tendons, joint velocity limits and the ground (the floor, or a PARC
+terrain) are hard constraints that every SQP iterate holds. The outputs are training data for robot motion-tracking policies.
+
+## Robots and sources
+
+| robot | model | SOMA BVH | PARC |
+|---|---|---|---|
+| `a3_ultra_t3d0` | AgiBot A3 Ultra T3.0, fingers in a closed fist | default | default |
+| `unitree_g1` | Unitree G1 29-DoF of mjlab, sphere hands | yes | yes |
+
+A source needs its binding in the robot's asset directory: `soma_targets.npz` for SOMA BVH, `parc_targets.npz` for
+PARC ([docs/robots.md](docs/robots.md)). SOMA BVH also needs the SOMA rig of BONES-SEED, which `roto prepare` builds
+from your own BONES-SEED download ([Install](#install)).
+
+This branch also provides an opt-in [G1 kinematic quality workflow](docs/kinematic_quality.md) for BONES-SEED,
+LAFAN1 and AMASS SMPL-X. It replays exported trajectories, compares IK paths and retries localized defects.
+For three spatial mappings on the same recording clock, see the [G1 Scale study](docs/g1_scale.md).
+It offers a single-clip runner, soft wrist and ankle tracking, paired controls, independent checks and G1 archives.
+The regular `roto` commands keep the original solver and output contract.
+For gesture tracking and paired diagnostics see the [G1 quick start in Chinese](docs/g1_start_zh.md)
+and the [hand motion study](studies/g1-wrist-path/README.md).
+
+## Install
+
+Linux x86_64 with AVX2 and FMA, [uv](https://docs.astral.sh/uv/) and a C++ toolchain (gcc, g++, make, patch):
+
+```
+git clone https://github.com/qiayuanl/roto && cd roto
+uv sync              # Python 3.14 environment; builds roto's C++ core
+uv run roto --help
+```
+
+SOMA BVH clips need the SOMA rig, which `roto prepare` builds once from your own BONES-SEED download into
+`~/.cache/roto/soma_rig.npz`. Its group `prepare` (torch with its CUDA libraries, warp-lang and py-soma-x) adds about
+6 GB:
+
+```
+uv sync --group prepare
+uv run roto prepare --bones-seed BONES_SEED_DIR
+```
+
+roto runs from its source checkout, which holds the robot assets. [docs/installation.md](docs/installation.md) gives
+the pinned versions, the SOMA rig and the C++ core.
+
+## Quickstart
+
+This example needs no data: the G1 bind pose, leaning forward and back over its feet.
+
+```python
+import numpy as np
+
+import roto
+
+robot = roto.load_robot("unitree_g1")                          # Unitree G1 29-DoF
+T = 30                                                         # 1 s at 30 fps
+points = robot.slots["bind_world_pos"]                         # (K, 3) slot points of the bind pose, m, z up
+points = points - [0.0, 0.0, points[:, 2].min()]               # stand on the floor z = 0
+normals = robot.slots["bind_world_normals"]                    # (K, 3) their unit normals
+lean = 0.15 * np.sin(np.linspace(0.0, 2.0 * np.pi, T))         # forward shift per m of height at each frame
+targets = points + lean[:, None, None] * points[None, :, 2:] * np.array([1.0, 0.0, 0.0])
+src = roto.Source(fps=30.0, targets=targets, normal_targets=np.repeat(normals[None], T, axis=0),
+                  toe=np.zeros((T, 0, 3)), heel=np.zeros((T, 0, 3)))   # toe and heel feed the QA record only
+q, info = roto.solve(roto.problem_from_source(src, robot))     # one SQP over the whole clip, with the floor z = 0
+print(q.shape, info["iterations"], info["reason"])
+```
+
+`uv run python examples/synthetic_source.py` runs it in about 1 s and prints `(30, 36)`, the SQP iterations and the
+stop reason `stationary`.
+
+This example solves one BONES-SEED SOMA BVH clip on the A3 and writes its npz:
+
+```python
+import sys
+
+import roto
+from roto.datasets import soma
+
+robot = roto.load_robot("a3_ultra_t3d0")                 # AgiBot A3 Ultra T3.0, closed fists
+clip = soma.load_clip(sys.argv[1], robot)                # one SOMA BVH clip
+record = roto.solve_clip(clip, robot, sys.argv[2])       # one SQP over the whole clip, QA, the npz of `roto one`
+print(record["frames"], record["iterations"], record["reason"])
+print(record["qa"])
+```
+
+Run it as `uv run python examples/quickstart.py CLIP.bvh OUT.npz`. [docs/quickstart.md](docs/quickstart.md) explains
+each line; [examples/](examples/README.md) holds one script per source.
+
+## Inputs
+
+| source | commands | input |
+|---|---|---|
+| SOMA BVH (BONES-SEED) | `one`, `run` | a BVH clip at 120 fps of the release tree `soma_uniform/bvh/` |
+| PARC | `parc`, `run_parc` | a PARC clip file (pkl) at 30 fps; `run_parc`: the release directory |
+
+[docs/sources.md](docs/sources.md) gives the files and fields of each input. The datasets come from their providers
+([THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#data-not-included)).
+
+## Command line
+
+```
+uv run roto prepare --bones-seed BONES_SEED_DIR
+uv run roto one CLIP.bvh OUT.npz
+uv run roto run --stems STEMS.txt --bvh-root BVH_ROOT --out OUT --workers N
+uv run roto parc CLIP.pkl OUT.npz
+uv run roto run_parc --release RELEASE --out OUT --workers N
+```
+
+`prepare` builds the SOMA rig once. `--robot` takes a robot name or an asset directory path. `run` and `run_parc`
+solve each clip in its own process.
+[docs/cli.md](docs/cli.md) gives every option.
+
+### Retarget a G1 motion with R3
+
+Run the 120 Hz R3 motion pipeline from a clean checkout. This uses B40 with alternate
+initial configurations, targeted retries and whole-trajectory rollback by default.
+
+```sh
+uv sync --locked --group quality
+.venv/bin/python studies/g1-r3/retarget.py CLIP.bvh --dataset lafan --out out/one-r3
+```
+
+Check `out/one-r3/robot/index.csv` for remaining review items. See the
+[R3 guide](studies/g1-r3/README.md) for AMASS, BONES-SEED, Q40 and reproducible paired tests.
+
+### Check one G1 clip
+
+Run from this checkout with the optional quality dependencies. Use a fresh output directory.
+
+```sh
+uv sync --locked --group quality
+.venv/bin/python -m roto.quality CLIP.bvh --dataset lafan --out out/check
+```
+
+Read `out/check/result.json`. Only a passing, independently rechecked trajectory goes to `out/check/library/`.
+Exit status 2 can indicate a completed run with a failed or review-only clip. See
+[the workflow guide](docs/kinematic_quality.md) for the other source formats, the study driver and diagnostic films.
+
+## Output
+
+Each solved clip is one npz:
+
+| field | content |
+|---|---|
+| `qpos` | float32 (T, nq): root position, root quaternion (w, x, y, z), the hinges in model order |
+| `fps` | 30.0 |
+| `joint_names` | the model joints, the free root joint first |
+| `stem` | the clip name |
+| `info` | JSON: the solver info, the QA record `qa`, and `versions` (git commit, md5 of the robot asset files and the SOMA rig) |
+
+A robot at the scale s (its length over the human's) plays the clip with its durations times sqrt(s), so it falls at g
+in flight. A PARC clip adds its terrain. `run` and `run_parc` append one line per clip to `OUT/summary.jsonl`.
+[docs/output.md](docs/output.md) gives every field.
+
+## Documentation
+
+- [docs/installation.md](docs/installation.md): platform, pinned versions, the C++ core
+- [docs/quickstart.md](docs/quickstart.md): the quickstart line by line
+- [docs/sources.md](docs/sources.md): the input files of each source, and a source of your own
+- [docs/robots.md](docs/robots.md): the robots, their files, and adding a robot
+- [docs/cli.md](docs/cli.md): the `roto` command
+- [docs/output.md](docs/output.md): the npz, the solver info, the summary line, the QA record
+- [docs/formulation.md](docs/formulation.md): the cost, the hard constraints, the solver, the known limitations
+- [docs/development.md](docs/development.md): layout, tests, lint, docs build, tools
+- [docs/gallery.md](docs/gallery.md): the comparison gallery: the tools, their versions, the clips and the measures
+- [CONTRIBUTING.md](../CONTRIBUTING.md) and [CHANGELOG.md](../CHANGELOG.md): the checks of a change, the changes of a version
+
+## Acknowledgements
+
+- [UMR](https://github.com/hanyang9/UMR): the humanoid slots come from UMR's correspondence pipeline.
+  `tools/bind_robot.py` ports its surface correspondence network and its body-segment table of slot counts and
+  weights, and the slot normals use its transport of the robot T-pose normal. The humanoid bind poses come from UMR.
+  The shipped SOMA binding is the output of that port on the T-pose of the SOMA rig of `roto prepare`.
+- [NVIDIA SOMA-X](https://huggingface.co/nvidia/SOMA-X): `roto prepare` builds the SOMA rig with the SOMA layer of
+  py-soma-x on the SOMA-X assets; the test rig `tests/data/soma_rig.npz` is SOMA-X at the MHR mean identity.
+- [HPIPM](https://github.com/giaf/hpipm) and [BLASFEO](https://github.com/giaf/blasfeo): HPIPM, on BLASFEO's linear
+  algebra, solves every QP. The C++ core links both and patches HPIPM.
+- [OCS2](https://github.com/leggedrobotics/ocs2): as in OCS2's SQP solver, each iteration solves one optimal-control
+  QP with one stage per frame.
+- [mjlab](https://github.com/mujocolab/mjlab): the G1 model and meshes (commit 55182f0); the sphere hands
+  (`tools/build_hand_sphere.py`) are the hand collider of the G1 in an unpublished fork of mjlab.
+- [MuJoCo](https://github.com/google-deepmind/mujoco), [nanobind](https://github.com/wjakob/nanobind), the robot
+  descriptions of AgiBot and Unitree, and the dataset PARC
+  ([THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)).
+- BONES-SEED: Training data includes Motion Data by Bones Studio ([https://bones.studio/](https://bones.studio/)).
+  Use of the underlying dataset is subject to the BONES Motion Capture Dataset License Agreement. `roto prepare`
+  builds the SOMA rig at the uniform SOMA shape of BONES-SEED from the user's own download; roto holds no data of the
+  dataset.
+
+## License
+
+roto is licensed under the Apache License 2.0 ([LICENSE](../LICENSE)). The robot descriptions, the SOMA test rig of
+SOMA-X, the parts ported from UMR and NumPy and the PARC character constants keep their upstream licenses;
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) lists each.

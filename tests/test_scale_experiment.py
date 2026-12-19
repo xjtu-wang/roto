@@ -23,9 +23,9 @@ def _script(name, path):
 
 def _archive(tmp_path, monkeypatch):
     """Create a non-alphabetic split. The pipeline independently sorts its timing list by ID."""
-    monkeypatch.syspath_prepend(str(REPO_ROOT/"scripts"))
-    freeze = _script("scale_freeze", "scripts/scale_freeze.py")
-    driver = _script("experiment", "studies/g1-scale/run.py")
+    monkeypatch.syspath_prepend(str(REPO_ROOT/"archive/scripts"))
+    freeze = _script("scale_freeze", "archive/scripts/scale_freeze.py")
+    driver = _script("experiment", "archive/studies/g1-scale/run.py")
     freeze.versions = driver.versions = lambda _: dict(git_dirty=False, git_commit="fixture")
     freeze.version = driver.version = lambda name: "fixture-"+name
     monkeypatch.setattr(pipeline, "versions", driver.versions)
@@ -110,7 +110,7 @@ def test_freeze_and_solve_protocol(experiment):
     experiment.invoke("freeze", "solve", "--history", str(experiment.root/"old.json"),
                       str(experiment.root/"stress.json"), "--workers", "3")
     freeze, solve = experiment.calls
-    assert freeze[1] == "scripts/scale_freeze.py"
+    assert freeze[1] == "archive/scripts/scale_freeze.py"
     assert freeze[freeze.index("--extra")+1:] == list(load(experiment.root/"freeze.json")["variants"])
     assert solve[1:3] == ["-m", "roto.scale"]
     args, records = pipeline.arguments(solve[3:])

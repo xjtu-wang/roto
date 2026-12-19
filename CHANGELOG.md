@@ -5,10 +5,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## G1 release · g1-r3-v1
+
+- Make R3 + B40 the default for `roto` and `python -m roto`. Both interfaces run 120 Hz G1 retargeting,
+  candidate review, guarded retries, rollback and dense replay. See the [user guide](docs/index.md).
+- Archive earlier workflows, evaluation protocols and examples under [archive/](archive/README.md).
+  The upstream command is available as `python -m roto.archive.cli`. Existing low-level Python imports remain available.
+
+## Earlier G1 experiments
+
 ### Added
 
 - `python -m roto.quality` checks one G1 recording and retains both the original and the best export. The
-  [study driver](docs/kinematic_quality.md) reproduces the original solver in an isolated tree, seals the
+  [study driver](archive/docs/kinematic_quality.md) reproduces the original solver in an isolated tree, seals the
   comparison, checks dense subframes and reports short residual errors after repair.
 - The optional `quality` dependency group supports G1 motion experiments. Freeze source clocks and slot targets
   for SOMA BVH, LAFAN1 and AMASS SMPL-X, verify exported motions with fresh FK, and inspect synchronized replays.
@@ -41,7 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   each bound to the SOMA skin and to PARC's character.
 - The `roto` command: `prepare`, `one`, `run`, `parc` and `run_parc`.
 - The install with `uv sync` from the committed `uv.lock`; every command runs with `uv run`
-  ([docs/installation.md](docs/installation.md)).
+  ([docs/installation.md](archive/docs/installation.md)).
 - The Python API: `roto.load_robot`, `roto.ROBOTS`, `roto.Robot`, `roto.Source`, `roto.Clip`, `roto.Problem`,
   `roto.build_problem`, `roto.problem_from_source`, `roto.SqpConfig`, `roto.solve`, `roto.Solver`,
   `roto.solve_clip`, and `load_clip` in each reader of `roto.datasets`.
@@ -53,5 +62,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `examples/`, `scripts/bench.py` and the documentation in `docs/`.
 - The Apache License 2.0 (`LICENSE`).
 
-[Unreleased]: https://github.com/qiayuanl/roto/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/xjtu-wang/roto/compare/g1-r3-v1...wang
 [0.1.0]: https://github.com/qiayuanl/roto/releases/tag/v0.1.0

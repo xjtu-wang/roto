@@ -36,7 +36,7 @@ the license of roto ([THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)).
 - Each hand is an icosphere mesh of 642 vertices on `<side>_wrist_yaw_link` (`tools/build_hand_sphere.py`), the
   visual surface of the hand in the place of the rubber hand mesh.
 - 30 collision geoms, one convex hull per body (`tools/build_colliders.py`, the collider rule of
-  [docs/robots.md](../../docs/robots.md#collision-geometry)); the collider of each wrist_yaw link is the hull of the
+  [docs/robots.md](../../archive/docs/robots.md#collision-geometry)); the collider of each wrist_yaw link is the hull of the
   icosphere and the link mesh. Those of the waist roll and ankle pitch links collide with no geom. 303 self-collision
   pairs.
 - The MJCF holds none of the light, camera, sites, sensors, contact excludes and collision primitives of mjlab's G1.
@@ -67,7 +67,7 @@ uv run --no-project --python 3.12 --with-requirements tools/bind_requirements.tx
 ```
 
 The commands run from the checkout. `bind_robot.py` runs in its own environment
-([docs/robots.md](../../docs/robots.md#adding-a-robot)).
+([docs/robots.md](../../archive/docs/robots.md#adding-a-robot)).
 
 `build_retarget_slots.py` writes the model file, the bind pose (that of the A3 and of UMR's G1: shoulder roll ±π/2,
 elbow π/2), the foot and centre bodies and the floor samples. `build_hand_hull.py` replaces each rubber hand mesh by
@@ -75,5 +75,5 @@ its convex hull and `build_hand_sphere.py` puts the icosphere in its place; the 
 MJCF, as the replaced hand meshes of the A3 do. The first `bind_robot.py` call writes the slots of the final model
 into both npz, the second writes `parc_targets.npz`. Each call trains its correspondence on the CPU with the seed
 given (default 0), so two runs give the same bytes. The SOMA binding uses seed 4, the best-scoring draw of the seeds 0
-to 4 that passes the test suite ([docs/robots.md](../../docs/robots.md#provenance)). The shipped model and floor samples
+to 4 that passes the test suite ([docs/robots.md](../../archive/docs/robots.md#provenance)). The shipped model and floor samples
 are builds under MuJoCo 4.0.1, the outputs of `bind_robot.py` under MuJoCo 3.3.7 with torch 2.4.1.

@@ -16,7 +16,8 @@ from scipy.spatial.transform import Rotation
 
 import conftest
 from conftest import PARC, robot
-from roto import cli, ground, kin
+from roto import ground, kin
+from roto.archive import cli
 from roto.datasets import parc, timing
 from roto.datasets.soma import bound_rig, source_from_bvh
 from roto.retarget import Solver, SqpConfig, load_robot, problem_from_source

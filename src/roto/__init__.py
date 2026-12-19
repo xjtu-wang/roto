@@ -1,24 +1,15 @@
 """Whole-trajectory motion retargeting of human motion onto MuJoCo humanoid robots.
 
-The quickstart, ``examples/quickstart.py``:
+Run the Unitree G1 pipeline with ``roto INPUT --dataset lafan --out out/walk`` or ``python -m roto``.
+The low-level API below is used by the optimizers. See docs/index.md for the G1 workflow.
 
-    import sys
-
-    import roto
-    from roto.datasets import soma
-
-    robot = roto.load_robot("a3_ultra_t3d0")                 # AgiBot A3 Ultra T3.0, closed fists
-    clip = soma.load_clip(sys.argv[1], robot)                # one SOMA BVH clip
-    record = roto.solve_clip(clip, robot, sys.argv[2])       # one SQP over the whole clip, QA, the npz of `roto one`
-    print(record["frames"], record["iterations"], record["reason"])
-    print(record["qa"])
-
-``q, info = roto.solve(roto.build_problem(clip, robot))`` runs the same solve and returns the (T, nq) joint trajectory
-and the solver info, without the QA record and the npz. ``roto.load_robot`` takes a name of ``roto.ROBOTS`` or an
+``q, info = roto.solve(roto.build_problem(clip, robot))`` runs one low-level solve and returns the (T, nq) joint
+trajectory and solver info. The G1 entry point also performs retries and independent checks.
+``roto.load_robot`` takes a name of ``roto.ROBOTS`` or an
 asset directory. Every reader of ``roto.datasets`` has ``load_clip(input, robot, ...)``.
 
 ``__all__`` re-exports ``roto.retarget`` on first use (PEP 562), so ``import roto.kin`` loads the core only.
-docs/development.md lists the package layers and their import rules.
+archive/docs/development.md lists the package layers and their import rules.
 """
 from typing import TYPE_CHECKING
 

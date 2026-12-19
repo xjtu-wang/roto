@@ -14,7 +14,7 @@ import pytest
 
 import conftest
 import roto
-from roto import cli
+from roto.archive import cli
 from roto.retarget import ROBOTS, clip
 from roto.retarget.problem import REPO_ROOT
 
@@ -25,7 +25,7 @@ def test_run_one_clip_and_resume(tmp_path, model):
     conftest.write_fixture_bvh(tmp_path / "bvh" / "000000" / "fixture clip__A001.bvh")
     (tmp_path / "bvh" / "000000" / "empty__A001.bvh").write_text("")
     (tmp_path / "stems.txt").write_text(f"{stem}\n000000__empty__A001\n000000__missing__A001\n")
-    cmd = [sys.executable, "-m", "roto.cli", "run", "--stems", str(tmp_path / "stems.txt"), "--bvh-root",
+    cmd = [sys.executable, "-m", "roto.archive.cli", "run", "--stems", str(tmp_path / "stems.txt"), "--bvh-root",
            str(tmp_path / "bvh"), "--out", str(tmp_path / "out"), "--workers", "1", "--soma-rig", str(conftest.RIG)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     missing = tmp_path / "bvh" / "000000" / "missing__A001.bvh"
@@ -149,7 +149,7 @@ def test_force_solves_a_clip_whose_output_exists(tmp_path, monkeypatch, capsys):
     assert "1 done already, 0 to run" in capsys.readouterr().out and not (tmp_path / "calls.txt").exists()
     fake_run(tmp_path, monkeypatch, 0, "--force")
     assert "0 done already, 1 to run" in capsys.readouterr().out
-    assert (tmp_path / "calls.txt").read_text().split()[:3] == ["-m", "roto.cli", "one"]
+    assert (tmp_path / "calls.txt").read_text().split()[:3] == ["-m", "roto.archive.cli", "one"]
 
 
 def test_a_child_runs_one_blas_thread_unless_the_environment_sets_it(tmp_path, monkeypatch):
@@ -172,7 +172,7 @@ def test_a_child_past_its_timeout_is_stopped(tmp_path, monkeypatch):
 
 def test_a_child_ends_itself_at_its_timeout(tmp_path):
     bvh = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
-    code = "import sys, time; from roto import cli; cli.solve_clip = lambda *a: time.sleep(60); cli.main()"
+    code = "import sys, time; from roto.archive import cli; cli.solve_clip = lambda *a: time.sleep(60); cli.main()"
     r = subprocess.run([sys.executable, "-c", code, "one", str(bvh), str(tmp_path / "o.npz"), "--timeout", "1",
                         "--soma-rig", str(conftest.RIG)], timeout=50)
     assert r.returncode == -signal.SIGALRM

@@ -2,10 +2,10 @@
 
 ## Set up
 
-Install from the source checkout ([docs/installation.md](docs/installation.md#steps)):
+Use a [source checkout](docs/index.md) to install the test and documentation dependencies.
 
 ```
-uv sync --group doc   # the default group dev (pytest, pytest-xdist, ruff) and the group doc (Sphinx)
+uv sync --locked --group quality --group doc
 ```
 
 `uv run` builds the C++ core again after a change under `cpp/` or to `CMakeLists.txt`.
@@ -13,16 +13,17 @@ uv sync --group doc   # the default group dev (pytest, pytest-xdist, ruff) and t
 ## Checks
 
 ```
-uv run pytest -q -n 16             # the tests; a test on real data skips where its data is absent
-uv run ruff check                  # the lint
-uv run sphinx-build -W docs _html  # the docs
+uv run --no-sync pytest -q -n 4             # the tests; a test on real data skips where its data is absent
+uv run --no-sync ruff check                  # the lint
+uv run --no-sync sphinx-build -W docs _html  # the docs
 ```
 
 The tests on real data read their data from the `ROTO_*` environment variables
-([docs/development.md](docs/development.md#tests)). A change of a reader or of the solver also runs those tests.
+([archive/docs/development.md](archive/docs/development.md#tests)). A change of a reader or of the solver also runs those tests.
 
-CI (`.github/workflows/ci.yml`) runs two jobs on `ubuntu-24.04` for every push and pull request to main: `ruff check`,
-and the install with the C++ core, the tests without real data, the docs build (`sphinx-build -W`) and `uv build`.
+CI runs on pushes and pull requests to `main` and `wang`. It checks lint, the C++ build, the test suites,
+the documentation and the source and wheel packages. Run each archived study test directory in its own pytest
+process so study-local module names remain distinct.
 
 ## Rules
 

@@ -140,7 +140,7 @@ def test_velocity_rows_are_the_joint_limits(tmp_path, asset_dir):
 def test_one_clip_on_robot(tmp_path, asset_dir):
     bvh = conftest.write_fixture_bvh(tmp_path / "fixture.bvh")
     out = tmp_path / "out.npz"
-    subprocess.run([sys.executable, "-m", "roto.cli", "one", str(bvh), str(out), "--robot", str(asset_dir),
+    subprocess.run([sys.executable, "-m", "roto.archive.cli", "one", str(bvh), str(out), "--robot", str(asset_dir),
                     "--soma-rig", str(conftest.RIG)], check=True, capture_output=True, text=True)
     conftest.check_fixture_output(out, load_robot(asset_dir))
 

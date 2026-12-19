@@ -36,8 +36,8 @@ def write_once(path, value):
         raise FileExistsError(f"changed settings at {path}, use a different output directory")
 
 
-def arguments(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
+def add_inputs(p):
+    """Use the same source arguments for the release command and historical studies."""
     p.add_argument("source", type=Path, help="one BVH, SMPL-X stageii NPZ, or a recording manifest JSON")
     p.add_argument("--out", type=Path, required=True, help="new run directory or an identical run to resume")
     p.add_argument("--dataset", choices=("boneseed", "lafan", "amass"), help="for a single recording")
@@ -47,13 +47,15 @@ def arguments(argv=None):
     p.add_argument("--ids", nargs="+", help="restrict a manifest split by recording ID")
     p.add_argument("--rig", type=Path, help="matching SOMA-X rig for BONES-SEED")
     p.add_argument("--smplx", type=Path, help="AMASS SMPL-X model directory")
-    p.add_argument("--scales", nargs="+", choices=SCALES, default=["team"])
-    p.add_argument("--workers", type=int, default=1)
-    p.add_argument("--controls", action="store_true", help="also evaluate plain, firm and hierarchy for each scale")
-    p.add_argument("--dense", action="store_true", help="repeat final and hierarchy replay at 16 substeps per interval")
+    p.add_argument("--workers", type=int, default=1, help="parallel recordings (default 1)")
+
+
+def parse_inputs(p, argv):
     args = p.parse_args(argv)
-    if not args.source.is_file() or args.workers < 1 or len(set(args.scales)) != len(args.scales):
-        p.error("expected an existing file, positive worker count and distinct scales")
+    if not args.source.is_file():
+        p.error(f"input file not found: {args.source}")
+    if args.workers < 1:
+        p.error("--workers must be positive")
     if args.source.suffix.lower() == ".json":
         if args.dataset or not args.split or args.start or args.count is not None:
             p.error("use --split and optional --ids with a manifest")
@@ -80,6 +82,18 @@ def arguments(argv=None):
         p.error("provide the model directory with --smplx")
     if any(r["scene"] != "flat" for r in rows):
         p.error("the G1 floor checks in this study assume flat ground")
+    return args, rows
+
+
+def arguments(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    add_inputs(p)
+    p.add_argument("--scales", nargs="+", choices=SCALES, default=["team"])
+    p.add_argument("--controls", action="store_true", help="also evaluate plain, firm and hierarchy for each scale")
+    p.add_argument("--dense", action="store_true", help="repeat final and hierarchy replay at 16 substeps per interval")
+    args, rows = parse_inputs(p, argv)
+    if len(set(args.scales)) != len(args.scales):
+        p.error("expected distinct scales")
     return args, rows
 
 
