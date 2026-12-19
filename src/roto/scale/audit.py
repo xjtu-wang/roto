@@ -14,6 +14,7 @@ from ..quality.verify import angle
 from ..retarget.clip import versions, write_npz
 from .guard import ENDS
 from .headroom import measure as headroom
+from .knee import measure as knee
 from .local import REVIEW, body_poses, inspect, robot_chain, source_chain
 from .long_arc import inspect_long
 from .overlap import metrics as crossing_metrics
@@ -291,7 +292,8 @@ def run(record, args):
         overlaps = crossings(ev, p)
         dump(dest, dict(record=record, version=args.version, source=signature, review_hash=file_hash(column / name),
                         touch=touch, stages=stages, quantization_rad=drift, trace_hash=file_hash(sub / file),
-                        phases=phases, crossings=overlaps, headroom=limits, swivel=bends, common_s=common_s,
+                        phases=phases, crossings=overlaps, headroom=limits, swivel=bends, knee=knee(r, q, m.source.fps),
+                        common_s=common_s,
                         audit_s=perf_counter()-start))
         count += 1
     return dict(clip=record["id"], measured=count, requested=len(args.pairs))

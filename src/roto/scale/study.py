@@ -136,17 +136,20 @@ def records(args):
 def execute(fn, jobs, workers):
     start = time.perf_counter()
     errors = 0
+    results = []
     with ProcessPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(fn, *job): job[0]["id"] for job in jobs}
         for i, f in enumerate(as_completed(futures), 1):
             try:
-                print(json.dumps(dict(done=i, total=len(jobs), **f.result())), flush=True)
+                results.append(f.result())
+                print(json.dumps(dict(done=i, total=len(jobs), **results[-1])), flush=True)
             except Exception:
                 errors += 1
                 print("failed", futures[f], traceback.format_exc(), flush=True)
     print(json.dumps(dict(total=len(jobs), errors=errors, wall_s=time.perf_counter() - start)), flush=True)
     if errors:
         raise SystemExit(1)
+    return results
 
 
 def parser():

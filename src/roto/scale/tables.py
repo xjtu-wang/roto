@@ -147,6 +147,10 @@ def read_record(root, record, scale, method, review="review", label="audit"):
     for name, part in zip(BENDS, ("arm", "leg")):
         windows = audit.get("swivel", {}).get("strict", {}).get("windows")
         row[name+"Windows"] = (sum(w["part"].endswith(part) for w in windows) if windows is not None else None)
+    knees = list(audit.get("knee", {}).get("limbs", {}).values())
+    for field, name in (("negative", "kneeNegative"), ("near_limit", "kneeNear"), ("below_limit", "kneeBelow")):
+        row[name] = sum(k[field]["frames"] for k in knees) if knees else None
+        row[name+"Seconds"] = sum(k[field]["seconds"] for k in knees) if knees else None
     heads = audit.get("headroom")
     row.update(near3=heads["any_fraction"] if heads else None,
                near1=heads["tighter"]["1"]["any_fraction"] if heads else None,
@@ -188,6 +192,11 @@ def combine(items):
         k = name+"Windows"
         result[k] = total(k) if len(values(k)) == len(rows) else None
         result[k+"Clips"] = sum(v > 0 for v in values(k)) if len(values(k)) == len(rows) else None
+    for name in ("kneeNegative", "kneeNear", "kneeBelow"):
+        present = len(values(name)) == len(rows)
+        result[name] = total(name) if present else None
+        result[name+"Clips"] = sum(n > 0 for n in values(name)) if present else None
+        result[name+"Seconds"] = total(name+"Seconds") if present else None
     for k in ("ground", "groundFrame", "self", "selfFrame", "limit", "velocity", "tendon", "jointA", "jointV",
               "worstLocal", "quantization"):
         result[k] = max(values(k), default=None)
@@ -298,7 +307,7 @@ def tabulate(args):
     methods = pairs(args.methods, args.scales)
     sets = subsets(batch)
     rows, tables, stages, windows, contacts, events = {}, {}, [], [], [], []
-    phases, crossings, headroom, bends, planes = [], [], [], [], defaultdict(dict)
+    phases, crossings, headroom, bends, knees, planes = [], [], [], [], [], defaultdict(dict)
     for scale, method in methods:
         key = f"{scale}/{method}"
         items = []
@@ -309,6 +318,12 @@ def tabulate(args):
                 planes[key][row["clip"]] = (arrays["swivel"], arrays["observable"])
                 for tag, report in (("all", evidence["swivel"]), ("strict", evidence["swivel"]["strict"])):
                     bends.extend(dict(clip=row["clip"], method=key, scope=tag, **w) for w in report["windows"])
+            for part, stats in evidence.get("knee", {}).get("limbs", {}).items():
+                knees.append(dict(clip=row["clip"], method=key, part=part, minDeg=stats["min_deg"],
+                                  lowerDeg=stats["lower_deg"], negative=stats["negative"]["frames"],
+                                  near=stats["near_limit"]["frames"], longestNear=stats["near_limit"]["longest_s"],
+                                  below=stats["below_limit"]["frames"], neutralP95=stats["zero_lever_mm"]["p95"],
+                                  correctedP95=stats["corrected_lever_mm"]["p95"]))
             for stage, info in evidence["stages"].items():
                 desc = dict(clip=row["clip"], method=key, stage=stage)
                 stages.append(dict(**desc, candidates=info["candidates"], excursion=info["excursion"],
@@ -360,6 +375,7 @@ def tabulate(args):
     csv_file(dest / "headroom.csv", headroom)
     csv_file(dest / "excursions.csv", events)
     csv_file(dest / "swivel.csv", bends)
+    csv_file(dest / "knees.csv", knees)
     return result
 
 
