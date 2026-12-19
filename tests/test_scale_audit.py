@@ -51,3 +51,27 @@ def test_paired_effect_does_not_weight_long_clips_or_hide_missing_contacts():
     del a[0]
     with pytest.raises(ValueError):
         paired(a, b)
+
+
+def test_phase_measurements_do_not_reward_raising_a_correct_peak():
+    from roto.quality.replay import sole_samples
+    from roto.scale.audit import phase_rows
+
+    r = load_robot("unitree_g1")
+    q = np.tile(r.bind_qpos, (121, 1))
+    q[:, 2] = .79
+    q[:, 22] -= 1.5*np.sin(np.arange(len(q))*np.pi/120.)**2
+    q[:, 25] -= .8*np.sin(np.arange(len(q))*np.pi/120.)**2
+    target = known(r, q)
+    ev = Evidence(target.motion, r, Policy())
+    p, rot = body_poses(r, q)
+    feet = p[:, 6:8, None] + np.einsum("tfij,fkj->tfki", rot[:, 6:8], sole_samples(r))
+    goals = dict(team=target.xyz, rotations=rot)
+    review = dict(peaks=[dict(kind="left_hand", start=0, frame=60, stop=120, delay_ms=0., ratio=1.)])
+    row, = phase_rows(r, ev, goals, review, p, feet)
+    assert row["unit"] == "mm" and row["curve_rmse"] < 1.e-8
+    p[:, 12, 2] += .04
+    row, = phase_rows(r, ev, goals, review, p, feet)
+    assert abs(row["target_amplitude"]-row["actual_amplitude"]) < 1.e-8
+    for side in ("high_error", "left_error", "right_error", "curve_rmse"):
+        np.testing.assert_allclose(row[side], 40.)

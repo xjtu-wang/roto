@@ -18,8 +18,9 @@ PAIRED = (
     "float95", "planted95", "extraMean", "slide95", "totalMean", "touch95", "touchMax",
     "miss", "peakErrMean", "phase95", "speedErrMean", "speedPhase95", "quiet", "acc", "jerk", "noiseRms",
     "world", "suspects", "worstLocal", "longArcs", "worstLong", "ground", "self", "limit", "velocity",
-    "tendon", "seconds",
+    "tendon", "seconds", "top95", "flank95", "curve95", "near3", "near1", "near01", "nearLongest1",
 )
+CROSS = ("positive", "retained", "added", "negative", "wrong", "strong", "strong_kept", "ordered_kept")
 
 
 def dist(prefix, x, *, tail=False):
@@ -38,7 +39,8 @@ def dist(prefix, x, *, tail=False):
 def summarize(arrays):
     metrics = {}
     for prefix in ("wrist", "ankle", "ownW", "ownA", "base", "relativeW", "relativeA", "float", "touch",
-                   "armReach", "travelW", "travelA", "phase", "speedPhase", "peakErr", "speedErr"):
+                   "armReach", "travelW", "travelA", "phase", "speedPhase", "peakErr", "speedErr",
+                   "top", "flank", "curve"):
         if prefix in arrays:
             metrics.update(dist(prefix, arrays[prefix], tail=True))
     for name in ("pelvisDeg", "chestDeg", "wristDeg", "ankleDeg", "leg", "upper", "forearm",
@@ -117,8 +119,19 @@ def read_record(root, record, scale, method, review="review", label="audit"):
     with np.load(folder / review / file, allow_pickle=False) as main, np.load(folder / label / file,
                                                                            allow_pickle=False) as extra:
         arrays = traces(main, extra)
+    spatial = [e for e in audit.get("phases", []) if e["unit"] == "mm"]
+    arrays["top"] = np.abs([e["high_error"] for e in spatial])
+    arrays["flank"] = np.abs([e[k] for e in spatial for k in ("left_error", "right_error")])
+    arrays["curve"] = np.asarray([e["curve_rmse"] for e in spatial])
     metrics = summarize(arrays)
     row = report_row(record, meta, report, audit)
+    for key in CROSS:
+        row["cross_"+key] = sum(c[key] for c in audit["crossings"]) if "crossings" in audit else None
+    heads = audit.get("headroom")
+    row.update(near3=heads["any_fraction"] if heads else None,
+               near1=heads["tighter"]["1"]["any_fraction"] if heads else None,
+               near01=heads["tighter"]["0.1"]["any_fraction"] if heads else None,
+               nearLongest1=heads["tighter"]["1"]["longest_s"] if heads else None)
     row.update(metrics)
     row.update(within80_20=bool(row["wristMax"] <= 80. and row["ankleMax"] <= 20.),
                pelvisDrift=bool(row["baseMax"] >= 50. or row["pelvisDegMax"] >= 30.))
@@ -137,8 +150,12 @@ def combine(items):
               "detour", "active", "suspects", "seconds", "reviewSeconds", "orders", "touchWindows",
               "selfSeconds", "groundSeconds"):
         result[k] = total(k)
-    for k in ("acc", "jerk", "quiet", "added", "slip", "noiseRms"):
+    for k in ("acc", "jerk", "quiet", "added", "slip", "noiseRms", "near3", "near1", "near01"):
         result[k+"Clip"] = np.mean(values(k)) if values(k) else None
+    result["nearLongest1"] = max(values("nearLongest1"), default=None)
+    for name in CROSS:
+        k = "cross_"+name
+        result[k] = total(k) if len(values(k)) == len(rows) else None
     for k in ("ground", "groundFrame", "self", "selfFrame", "limit", "velocity", "tendon", "jointA", "jointV",
               "worstLocal", "quantization"):
         result[k] = max(values(k), default=None)
@@ -221,6 +238,7 @@ def tabulate(args):
     methods = pairs(args.methods, args.scales)
     sets = subsets(batch)
     rows, tables, stages, windows, contacts, events = {}, {}, [], [], [], []
+    phases, crossings, headroom = [], [], []
     for scale, method in methods:
         key = f"{scale}/{method}"
         items = []
@@ -236,6 +254,18 @@ def tabulate(args):
                 events.extend(dict(**desc, **item) for item in info["events"])
                 events.extend(dict(**desc, **item) for item in info.get("long", []))
             contacts.extend(dict(clip=row["clip"], method=key, **item) for item in evidence["touch"])
+            phases.extend(dict(clip=row["clip"], method=key, **item) for item in evidence.get("phases", []))
+            crossings.extend(dict(clip=row["clip"], method=key, **item) for item in evidence.get("crossings", []))
+            if "headroom" in evidence:
+                h = evidence["headroom"]
+                for joint, item in h["joints"].items():
+                    tight = h["tighter"]["1"]["joints"][joint]
+                    exact = h["tighter"]["0.1"]["joints"][joint]
+                    headroom.append(dict(clip=row["clip"], method=key, joint=joint, minDeg=item["min_deg"],
+                                         minFrame=item["min_frame"], side=item["side"],
+                                         near3=item["fraction"], longest3=item["longest_s"],
+                                         near1=tight["fraction"], longest1=tight["longest_s"],
+                                         near01=exact["fraction"], longest01=exact["longest_s"]))
         tables[key] = {g: combine([items[i] for i in indexes]) for g, indexes in sets.items()}
         rows[key] = {item[0]["clip"]: item[0] for item in items}
         v = tables[key]["all"]
@@ -258,6 +288,9 @@ def tabulate(args):
     csv_file(dest / "stages.csv", stages)
     csv_file(dest / "windows.csv", windows)
     csv_file(dest / "near-contact.csv", contacts)
+    csv_file(dest / "phases.csv", phases)
+    csv_file(dest / "crossings.csv", crossings)
+    csv_file(dest / "headroom.csv", headroom)
     csv_file(dest / "excursions.csv", events)
     return result
 

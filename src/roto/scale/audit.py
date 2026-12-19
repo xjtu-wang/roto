@@ -5,15 +5,18 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
 from .. import kin
-from ..quality.evidence import Evidence, Policy, pair_distances, unit
+from ..quality.evidence import Evidence, Policy, pair_distances, phase_curves, smooth, unit
 from ..quality.files import dump, load
-from ..quality.replay import read_export
+from ..quality.replay import read_export, sole_samples
 from ..quality.source import file_hash
 from ..quality.verify import angle
 from ..retarget.clip import versions, write_npz
 from .guard import ENDS
+from .headroom import measure as headroom
 from .local import REVIEW, body_poses, inspect, robot_chain, source_chain
 from .long_arc import inspect_long
+from .overlap import metrics as crossing_metrics
+from .overlap import project
 from .review import pairs
 from .study import execute, input_motion, parser, records, robot
 from .targets import KEYS, LENGTHS, SCALES
@@ -34,6 +37,46 @@ def distance(a):
 
 def degrees(a, b):
     return np.rad2deg(np.arccos(np.clip(np.sum(unit(a)*unit(b), axis=-1), -1., 1.)))
+
+
+def phase_rows(robot, ev, goals, review, poses, soles):
+    """Evaluate both flanks in addition to prominence, always against the same team-scale target."""
+    motion = ev.motion
+    x = goals["team"]
+    feet = x[:, 7:9, None] + np.einsum("tfij,fkj->tfki", goals["rotations"][:, 6:8], sole_samples(robot))
+    target = phase_curves(feet, x[:, 1:3].mean(1), x[:, 16:18], x[:, 20:22], motion.time)
+    actual = phase_curves(soles, poses[:, 2:4].mean(1), poses[:, 8:10], poses[:, 12:14], motion.time)
+    fps = motion.source.fps
+    curves = {k: smooth(np.stack([ev.curves[k], target[k], actual[k]], axis=1), fps) for k in target}
+    rows = []
+    for e in review["peaks"]:
+        k = e["kind"]
+        a, f, b = (e[key] for key in ("start", "frame", "stop"))
+        is_turn = k == "turn"
+        scale = 180./np.pi if is_turn else 1. if k.endswith("speed") else 1000.
+        y = curves[k]*scale
+        if is_turn:
+            y -= y[0].copy()
+        t = y[a:b+1]
+        row = dict(kind=k, start=a, frame=f, stop=b, unit="deg" if is_turn else "m/s" if k.endswith("speed") else "mm",
+                   delay_ms=e["delay_ms"], retention=e["ratio"], high_error=y[f, 2]-y[f, 1],
+                   left_error=y[a, 2]-y[a, 1], right_error=y[b, 2]-y[b, 1],
+                   curve_rmse=np.sqrt(np.mean((t[:, 2]-t[:, 1])**2)))
+        for i, key in enumerate(("source", "target", "actual")):
+            row.update({key+"_top": y[f, i], key+"_left": y[a, i], key+"_right": y[b, i],
+                        key+"_amplitude": y[f, i] if is_turn else y[f, i]-max(y[a, i], y[b, i])})
+        rows.append(row)
+    return rows
+
+
+def crossings(ev, p):
+    rows = []
+    for a, b, sign in ev.order:
+        s = slice(a, b+1)
+        source = project(ev.motion.joints[s], human=True)
+        actual = project(p[s], human=False)
+        rows.append(dict(start=a, stop=b, sign=sign, **crossing_metrics(source, actual, sign)))
+    return rows
 
 
 def span_details(m, q, p, R, goals, part, i, j):
@@ -212,6 +255,7 @@ def run(record, args):
                 own = state["own"]
         with np.load(column / file, allow_pickle=False) as z:
             arrays, touch = enrich(r, m, ev, goals, review, z, q, p, R, scale, own=own)
+            phases = phase_rows(r, ev, goals, review, p, z["sole"])
         stages = {"export": stage_evidence(r, m, q, goals, (p, R))}
         drift = None
         if "trace_sha256" in meta:
@@ -225,7 +269,8 @@ def run(record, args):
                 stages["initial"] = stage_evidence(r, m, z["qpos"], goals)
         write_npz(sub / file, **arrays)
         dump(dest, dict(record=record, version=args.version, source=signature, review_hash=file_hash(column / name),
-                        touch=touch, stages=stages, quantization_rad=drift, trace_hash=file_hash(sub / file)))
+                        touch=touch, stages=stages, quantization_rad=drift, trace_hash=file_hash(sub / file),
+                        phases=phases, crossings=crossings(ev, p), headroom=headroom(model, q, m.source.fps)))
         count += 1
     return dict(clip=record["id"], measured=count, requested=len(args.pairs))
 
