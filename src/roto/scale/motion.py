@@ -55,6 +55,7 @@ class MotionCost:
     leg_lengths: bool = False    # use the G1 length of each leg segment, keeping its source direction
     leg_mismatch: float = 0.     # halve segment weight at this recorded leg-length mismatch in metres
     odd_extension: bool = False  # keep moving boundaries in the reference increments
+    contact_s: float = 0.        # temporal width for within-contact displacement targets only
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -87,6 +88,28 @@ def travel_reference(goal, fps, seconds, odd):
     if not odd:
         return np.diff(smooth(goal, fps, seconds), axis=0)
     return gaussian_filter1d(np.diff(goal, axis=0), fps*seconds, axis=0, mode="reflect")
+
+
+def contact_reference(rows, fps, seconds):
+    """Filter in-plane steps of each active slot, preserving net displacement within each contact run.
+
+    A reflected Gaussian on increments preserves constants and their sum. Split at any inactive
+    interval or change in tangent basis. The raw target geometry, active rows and fades stay intact.
+    """
+    if not seconds or not any(map(len, rows.slots)):
+        return rows
+    lengths = np.fromiter(map(len, rows.slots), dtype=int)
+    times = np.repeat(np.arange(len(lengths)), lengths)
+    slots = np.concatenate(rows.slots)
+    tangent = np.concatenate(rows.tangent)
+    delta = np.concatenate(rows.disp)
+    order = np.argsort(slots, kind="stable")
+    split = ((np.diff(slots[order]) != 0) | (np.diff(times[order]) != 1)
+             | np.any(np.diff(tangent[order], axis=0) != 0., axis=(1, 2)))
+    for idx in np.split(order, np.flatnonzero(split)+1):
+        if len(idx) > 1:
+            delta[idx] = gaussian_filter1d(delta[idx], fps*seconds, axis=0, mode="reflect")
+    return rows._replace(disp=np.split(delta, np.cumsum(lengths)[:-1]))
 
 
 def temporal_weights(motion, lam, gain):
@@ -131,6 +154,7 @@ class MotionSolver(SoftSolver):
     """Joint accuracy, motion fidelity, source contacts and time derivatives in one trajectory SQP."""
     def __init__(self, robot, mapping, cost, *, human, seed=None, max_iter=20):
         super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
+        self.contact = contact_reference(self.contact, self.fps, cost.contact_s)
         self.temporal = temporal_weights(human, self.lam, cost.adaptive) if cost.adaptive else None
         self.arc = HingeTravel(human, cost.arc) if cost.arc else None
         self.legs = (Leg(self.model, mapping, knee=cost.knee_position, segment=cost.leg_segment,
@@ -405,6 +429,8 @@ COSTS["length-weighted"] = replace(COSTS["length"], leg_mismatch=.04)
 COSTS["posture"] = replace(COSTS["integral-leg"], base=16500., pelvis=165., chest=180.)
 COSTS["edge"] = replace(COSTS["posture"], odd_extension=True)
 COSTS["feet"] = replace(COSTS["edge"], ankle_axis=80.)
+COSTS["glide"] = replace(COSTS["feet"], contact_s=.018)
+COSTS["light"] = replace(COSTS["feet"], tracking=replace(COSTS["feet"].tracking, contact=.15))
 # Control for the exact same hierarchy initialization and 16-step SQP allowance. Use native ROTO
 # weights plus only the direct soft position terms of the combined motion solver.
 COSTS["position"] = MotionCost(Weights(42000., 80000.), horizon_s=0., direction=0., proximity=0.)
@@ -488,6 +514,8 @@ def ablations(cost):
         variants.update(mismatch=replace(cost, leg_mismatch=0.))
     if cost.odd_extension:
         variants.update(edge=replace(cost, odd_extension=False))
+    if cost.contact_s:
+        variants.update(filter=replace(cost, contact_s=0.))
     return variants
 
 

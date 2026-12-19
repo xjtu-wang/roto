@@ -12,7 +12,7 @@ from roto.scale.targets import construct
 
 @pytest.mark.parametrize("mode", ["motion", "body", "body-no-body", "axis", "prior", "guard", "height", "vertical",
                                   "rate", "arc", "reserve", "coupled", "knees", "kneepos", "leg", "integral",
-                                  "length-weighted", "torso", "edge", "feet", "feet-double"])
+                                  "length-weighted", "torso", "edge", "feet", "feet-double", "glide", "light"])
 def test_motion_derivative(tmp_path, mode):
     bvh = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
     r = load_robot("unitree_g1")
@@ -53,7 +53,9 @@ def test_motion_derivative(tmp_path, mode):
 
     def extra(h):
         pose = kin.integrate(a.model, q, dq, h)
-        return a.evaluate(pose).f - b.evaluate(pose).f
+        first, second = a.evaluate(pose), b.evaluate(pose)
+        # Native inter-frame contact rows are outside Terms.f. Their gradients occur in con_grad.
+        return first.f - second.f + (first.contact_cost - second.contact_cost)
 
     predicted = directional(left) - directional(right)
     if a.temporal is not None:
@@ -203,3 +205,30 @@ def test_endpoint_sweep_keeps_interframe_weights(tmp_path, name, variant, factor
     np.testing.assert_array_equal(a.travel, b.travel)
     with pytest.raises(ValueError):
         endpoint_precision(orig, 0.)
+
+@pytest.mark.parametrize("fps", [30., 60., 120., 240.])
+def test_filter_contact_steps_by_slot_without_crossing_gaps_or_turns(fps):
+    from roto.retarget.contacts import ContactRows
+    from roto.scale.motion import contact_reference
+
+    slots = list(map(np.array, [[2, 7], [7, 2], [2, 7], [7], [2, 7], [2], [], [2]]))
+    tangent = [np.tile(np.eye(3)[:2], (len(x), 1, 1)) for x in slots]
+    tangent[5][0] = np.eye(3)[1:]
+    fade = [np.ones(len(x)) for x in slots]
+    disp = [np.zeros((len(x), 2)) for x in slots]
+    disp[0][0], disp[1][1], disp[2][0] = (.013, 0), (-.010, .003), (0., 0.)
+    for s, d in zip(slots[:5], disp[:5]):
+        d[s == 7] = (-.008, .002)
+    disp[5][0] = (0., .023)
+    src = ContactRows(np.zeros((9, 8)), slots, tangent, disp, fade)
+    assert contact_reference(src, fps, 0.) is src
+    out = contact_reference(src, fps, .018)
+    assert out.slots is slots and out.fade is fade and out.tangent is tangent
+    assert out.disp[0][0, 0] < src.disp[0][0, 0] == .013
+    steps = np.array([out.disp[0][0], out.disp[1][1], out.disp[2][0]])
+    np.testing.assert_allclose(steps.sum(0), (.003, .003), atol=1.e-15)
+    for s, d in zip(slots[:5], out.disp[:5]):
+        np.testing.assert_allclose(d[s == 7][0], (-.008, .002))
+    for i in (4, 5, 6, 7):
+        np.testing.assert_allclose(out.disp[i], src.disp[i])
+    assert COSTS["glide-no-filter"] == COSTS["feet"]
