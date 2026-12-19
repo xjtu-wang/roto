@@ -140,3 +140,29 @@ def test_interval_merge_and_local_limits(g1):
     assert _geometry(geo, ref[:3], q)["failure"] == "ground"
     assert "failure" not in _geometry(geo, q, q)
     assert np.all(kin.velocity_limits(geo.model)[6:] > 0.)
+
+
+def test_single_budget_can_be_forced_to_alternate_and_unrelated_dofs_stay_fixed(g1):
+    ref, q = example(g1)
+    target = known(g1, ref, 60)
+    events = inspect(target.motion, g1, q)
+    alt = ref.copy()
+    alt[:, 2] += .1
+    alt[:, 15] += .15
+    alt[:, 30] += .3
+    alt[:, 22] += .08 * np.sin(np.arange(len(ref))/10.)
+    result, logs = propose(g1, target, target.motion, q, alt, events, COSTS["axis"], max_iter=1,
+                           fixed_body=True, prefer_alternate=True)
+    w = logs[0]
+    assert w["refinement_seed"] == "alternate" and w["iterations"] == 1
+    assert [row["method"] for row in w["attempts"]] == ["alternate", "bridge", "alternate-sqp"]
+    assert w["accepted"] and not w["attempts"][0]["seed_failures"]
+    np.testing.assert_array_equal(result[:, :22], q[:, :22])
+    np.testing.assert_array_equal(result[:, 29:], q[:, 29:])
+    np.testing.assert_allclose(result, ref, atol=1.e-10)
+    for do_prefer, seed in ((False, alt), (True, None)):
+        _, logs = propose(g1, target, target.motion, q, seed, events, COSTS["axis"], max_iter=1,
+                          fixed_body=True, prefer_alternate=do_prefer)
+        assert logs[0]["refinement_seed"] == "bridge"
+        if do_prefer:
+            assert logs[0]["fallback"] == "no_alternate"

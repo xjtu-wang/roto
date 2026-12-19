@@ -84,12 +84,17 @@ def _bridge(old, events, begin, fps):
 class _Window(MotionSolver):
     """Keep two original neighbours for velocity and second differences on each existing seam."""
     def step_qp(self, stages, c, delta):
+        if self.locked.size:
+            for stage in stages:
+                stage.lb[self.locked] = -1.e-8
+                stage.ub[self.locked] = 1.e-8
         for i in self.frozen:
             # A small nonempty box avoids a zero-width interior point problem. Apply exact zeros at integration.
             stages[i].lb[:] = -1.e-8
             stages[i].ub[:] = 1.e-8
         step = super().step_qp(stages, c, delta)
         step.dq[self.frozen] = 0.
+        step.dq[:, self.locked] = 0.
         return step
 
 
@@ -261,7 +266,7 @@ def _starts(sv, q, alternate, weights, events, begin, fps):
     yield "bridge", _bridge(q, events, begin, fps)
 
 
-def _solve_window(robot, mapping, ev, q, alternate, block, geo, cost, max_iter):
+def _solve_window(robot, mapping, ev, q, alternate, block, geo, cost, max_iter, prefer_alternate, fixed_body):
     tic = perf_counter()
     human = ev.motion
     n, fps = len(q), human.source.fps
@@ -276,13 +281,21 @@ def _solve_window(robot, mapping, ev, q, alternate, block, geo, cost, max_iter):
     source = _slice(human, s)
     before = _evidence(robot, mapping, ev, geo, q, block, region)
     trials = []
-    log = dict(**block, before=before, attempts=trials, accepted=False, selected="retained", iterations=0)
+    log = dict(**block, before=before, attempts=trials, accepted=False, selected="retained", iterations=0,
+               refinement_seed=None, prefer_alternate=prefer_alternate, fixed_body=fixed_body)
+    # Freeze the root and every hinge outside the indicated chain(s). The root uses seven position
+    # coordinates and six tangent coordinates. Restore the original values exactly before scoring:
+    # restoration in a line search can translate a root even when the QP returned zero root motion.
+    hinges = [j for e in block["events"] for j in CHAINS[e["part"]][0]]
+    keep = np.ones(q.shape[1], dtype=bool) if fixed_body else np.zeros(q.shape[1], dtype=bool)
+    keep[np.asarray(hinges)+7] = False
     best, rank = q, None
 
     def consider(name, proposal):
         nonlocal best, rank
         candidate = q.copy()
         candidate[a:b+1] = proposal[a-begin:b+1-begin]
+        candidate[a:b+1, keep] = q[a:b+1, keep]
         reasons = _hard_failures(geo, candidate[s].astype(float), human.time[s])
         record = dict(method=name, reasons=reasons)
         trials.append(record)
@@ -309,13 +322,23 @@ def _solve_window(robot, mapping, ev, q, alternate, block, geo, cost, max_iter):
     alt = alternate[s] if alternate is not None else None
     starts = []
     for name, seed in _starts(sv, old, alt, taper, block["events"], begin, fps):
+        seed[:, keep] = old[:, keep]
         consider(name, seed)
-        if not _hard_failures(geo, seed, human.time[s]):
+        failures = _hard_failures(geo, seed, human.time[s])
+        trials[-1]["seed_failures"] = failures
+        if not failures:
             starts.append((name, seed))
     if max_iter and starts:
-        name, seed = min(starts, key=lambda item: np.sum(_target(item[1], block["events"], begin)))
+        if prefer_alternate:
+            name, seed = next((item for item in starts if item[0] == "alternate"), starts[0])
+            if name != "alternate":
+                log["fallback"] = "no_alternate" if alt is None else "infeasible_alternate"
+        else:
+            name, seed = min(starts, key=lambda item: np.sum(_target(item[1], block["events"], begin)))
+        log["refinement_seed"] = name
         sv = _Window(robot, sub, cost, human=source, seed=seed, max_iter=max_iter)
         sv.frozen = np.flatnonzero(taper == 0.)
+        sv.locked = np.flatnonzero(keep[1:])
         try:
             y, info = sv.refine(seed)
             log.update(iterations=info["iterations"], stop=info["reason"])
@@ -327,12 +350,13 @@ def _solve_window(robot, mapping, ev, q, alternate, block, geo, cost, max_iter):
     return best, clean(log)
 
 
-def propose(robot, mapping, human, q, alternate, events, cost, *, max_iter=16):
+def propose(robot, mapping, human, q, alternate, events, cost, *, max_iter=16, prefer_alternate=False,
+            fixed_body=False):
     """Return (full trajectory, per-window logs), preserving the input exactly outside accepted windows.
 
     Both pose arrays have model order and the original motion clock. An optional alternate is a complete
-    solution, never individual chains grafted from different trajectories. Intervals are inclusive. A local
-    acceptance is a proposal for export and independent full-clip verification, not a change to the library.
+    solution on the same reference. With fixed_body only the chains flagged in each inclusive interval can
+    move. An accepted window still requires independent full-clip verification before replacing an export.
     """
     current = np.asarray(q).copy()
     model = kin.load_model(robot.model_path)
@@ -353,7 +377,8 @@ def propose(robot, mapping, human, q, alternate, events, cost, *, max_iter=16):
     geo, ev, logs = Geometry(robot), Evidence(human, robot, Policy()), []
     for block in blocks:
         try:
-            current, log = _solve_window(robot, mapping, ev, current, alternate, block, geo, cost, max_iter)
+            current, log = _solve_window(robot, mapping, ev, current, alternate, block, geo, cost, max_iter,
+                                         prefer_alternate, fixed_body)
         except (RuntimeError, FloatingPointError, np.linalg.LinAlgError) as error:
             log = clean(dict(**block, accepted=False, selected="retained", error=str(error), attempts=[]))
         logs.append(log)

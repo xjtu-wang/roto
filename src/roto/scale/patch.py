@@ -27,7 +27,8 @@ def trial(record, scale, args):
     q = canonical(q)
     key = dict(input_record=record, source_hash=source["human_sha256"], version=args.version, scale=scale,
                method=args.tag, seed=args.initial, seed_sha256=digest, alternate=args.alternate,
-               max_iter=args.iterations, cost=args.cost, config=asdict(COSTS[args.cost]))
+               max_iter=args.iterations, cost=args.cost, config=asdict(COSTS[args.cost]),
+               prefer_alternate=args.prefer_alternate, fixed_body=args.fixed_body)
     dest, path = folder/(args.tag+".json"), folder/(args.tag+".npz")
     if dest.exists():
         cached = load(dest)
@@ -50,7 +51,8 @@ def trial(record, scale, args):
             if args.alternate == parent.get("seed") and other == parent.get("initial_sha256"):
                 seed_cost = 0.  # reusing the actual initialization
             details = [dict(sha256=other)]
-    candidate, trials = propose(r, plan, m, q, seed, events, COSTS[args.cost], max_iter=args.iterations)
+    candidate, trials = propose(r, plan, m, q, seed, events, COSTS[args.cost], max_iter=args.iterations,
+                                prefer_alternate=args.prefer_alternate, fixed_body=args.fixed_body)
     elapsed = perf_counter() - before
     changed = np.zeros(len(q), dtype=bool)
     for row in trials:
@@ -82,6 +84,9 @@ def main():
     p.add_argument("--initial", required=True)
     p.add_argument("--cost", required=True, choices=COSTS)
     p.add_argument("--alternate", default="none", help="another method on this scale, arms, or none")
+    p.add_argument("--prefer-alternate", action="store_true",
+                   help="give the single SQP budget to the alternate start if feasible")
+    p.add_argument("--fixed-body", action="store_true", help="only move the flagged limbs")
     p.add_argument("--iterations", type=int, default=16)
     p.add_argument("--tag", required=True)
     args = p.parse_args()
