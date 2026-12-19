@@ -25,3 +25,23 @@ def test_known_fk_and_short_relationship_loss():
         np.testing.assert_allclose(values[name], 0., rtol=0., atol=1.e-8)
     assert len(touch) == 1 and len(values["touch"]) == 23
     assert stage_evidence(r, m, q, goals)["candidates"] == 0
+
+
+def test_paired_effect_does_not_weight_long_clips_or_hide_missing_contacts():
+    import pytest
+
+    from roto.scale.tables import PAIRED, paired
+    a, b = {}, {}
+    for i, d in enumerate([-2., -5., 3., -2., 0.]):
+        entry = dict.fromkeys(PAIRED, None)
+        entry.update(clip=str(i), dataset="test", policy=1, frames=[1, 4, 500, 1, 4][i], passed=0,
+                     wrist95=10., ankle95=9., float95=None if i < 4 else 3.)
+        a[i], b[i] = entry, dict(entry, wrist95=10.+d, passed=int(i != 2))
+    report = paired(a, b, iterations=50)
+    assert report["paired"]["wrist95"]["median"] == -2.
+    assert report["paired"]["wrist95"]["better"] == 3
+    assert report["paired"]["float95"]["n"] == 1
+    assert report["sensitivity"]["0"]["n"] == 4 and report["sensitivity"]["5"]["n"] == 5
+    del a[0]
+    with pytest.raises(ValueError):
+        paired(a, b)

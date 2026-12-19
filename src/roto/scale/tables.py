@@ -1,0 +1,268 @@
+"""Make recording-paired tables. Pooled tails, per-recording effects and event counts have separate denominators."""
+import csv
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+
+from ..quality.files import clean, dump, load
+from ..quality.source import file_hash
+from ..retarget.clip import versions
+from .review import pairs
+from .study import parser, records, robot
+
+# Values with an interpretable smaller-is-better direction, evaluated with an equal vote per recording.
+PAIRED = (
+    "wrist95", "ankle95", "wrist99", "ankle99", "wristMax", "ankleMax", "relativeW95", "relativeA95",
+    "base95", "pelvisDeg95", "chestDeg95", "wristDeg95", "ankleDeg95", "upper95", "forearm95", "leg95",
+    "float95", "planted95", "extraMean", "slide95", "totalMean", "touch95", "touchMax",
+    "miss", "peakErrMean", "phase95", "speedErrMean", "speedPhase95", "quiet", "acc", "jerk", "noiseRms",
+    "world", "suspects", "worstLocal", "ground", "self", "limit", "velocity", "tendon", "seconds",
+)
+
+
+def dist(prefix, x, *, tail=False):
+    """Report absent events as null, even when a comparison includes no matching movement at all."""
+    values = np.asarray(x).ravel()
+    if not len(values):
+        q = [None]*4
+    else:
+        q = np.percentile(values, [50, 95, 99, 100])
+    out = {prefix+"95": q[1], prefix+"Max": q[3], prefix+"Mean": np.mean(values) if len(values) else None}
+    if tail:
+        out.update({prefix+"50": q[0], prefix+"99": q[2], prefix+"N": len(values)})
+    return out
+
+
+def summarize(arrays):
+    metrics = {}
+    for prefix in ("wrist", "ankle", "ownW", "ownA", "base", "relativeW", "relativeA", "float", "touch",
+                   "armReach", "travelW", "travelA", "phase", "speedPhase", "peakErr", "speedErr"):
+        if prefix in arrays:
+            metrics.update(dist(prefix, arrays[prefix], tail=True))
+    for name in ("pelvisDeg", "chestDeg", "wristDeg", "ankleDeg", "leg", "upper", "forearm",
+                 "planted", "extra", "slide", "total", "ownBase", "ownRelW", "ownRelA",
+                 "nativeW", "nativeA", "r3W", "r3A", "oldW", "oldA", "loss"):
+        metrics.update(dist(name, arrays[name]))
+    for k, x in (("noise", arrays["noise"]),):
+        metrics[k+"Rms"] = np.sqrt(np.mean(np.square(x)))
+    ratio = arrays["ratio"]
+    speed = arrays["speedHit"]
+    metrics.update(peaks=len(ratio), miss=np.sum(ratio < .7), peakRetention=np.median(ratio) if len(ratio) else None,
+                   peakPass=np.mean(ratio >= .7) if len(ratio) else None, speedEvents=len(speed),
+                   speedPass=np.mean(speed) if len(speed) else None, speedMissing=np.sum(speed == 0.),
+                   over80=np.sum(arrays["wrist"] > 80.), over20=np.sum(arrays["ankle"] > 20.),
+                   wristUnder10=np.mean(arrays["wrist"] <= 10.), ankleUnder10=np.mean(arrays["ankle"] <= 10.))
+    return clean(metrics)
+
+
+def traces(main, audit):
+    out = {}
+    for k, w, a in (("team", "wrist", "ankle"), ("own", "ownW", "ownA"), ("relative_team", "relativeW", "relativeA"),
+                    ("native", "nativeW", "nativeA"), ("r3", "r3W", "r3A"), ("travel", "travelW", "travelA"),
+                    ("legacy", "oldW", "oldA")):
+        x = main[k]
+        out[w], out[a] = x[:, :2], x[:, 2:]
+    own = audit["own_relative"]
+    out.update(ownRelW=own[:, :2], ownRelA=own[:, 2:], base=audit["team_base"], ownBase=audit["own_base"],
+               upper=main["upper"], forearm=main["forearm"], leg=audit["leg_deg"], pelvisDeg=audit["pelvis_deg"],
+               chestDeg=audit["chest_deg"], wristDeg=audit["wrist_deg"], ankleDeg=audit["ankle_deg"],
+               float=main["float_mm"], touch=np.maximum(0., audit["touch"]), planted=audit["planted"],
+               extra=audit["extra"], slide=audit["slide"], total=audit["total"], noise=audit["highfreq"],
+               phase=audit["phase"], ratio=audit["peak_ratio"], speedPhase=audit["speed_phase"],
+               loss=np.maximum(0., 1-audit["peak_ratio"]), speedHit=audit["speed_hit"],
+               peakErr=np.abs(1-audit["peak_ratio"]), speedErr=np.abs(1-audit["speed_ratio"]))
+    return out
+
+
+def report_row(record, meta, report, audit):
+    x = report["metrics"]
+    local = audit["stages"]["export"]
+    count = local["counts"]
+    version = meta.get("version") or meta["protocol"]["version"]
+    solver = meta.get("solver", {})
+    warm, solve = report["warm_s"], report["solve_s"]
+    return dict(clip=record["id"], action=record["action"], group=record["group"], dataset=record["dataset"],
+                method=report["scale"]+"/"+report["method"], scale=report["scale"],
+                revision=version["git_commit"], verifier=report["version"]["git_commit"], policy=report["policy"],
+                exported=report["export_sha256"], frames=report["frames"], duration=report["duration_s"],
+                passed=int(report["quality_pass"]), issues=report["issues"], status=solver.get("reason"),
+                steps=solver.get("iterations"), world=report["issues"].get("branch", 0),
+                local=count.get("local", 0), excess=count.get("excess", 0), detour=count.get("detour", 0),
+                active=count.get("active_source", 0), suspects=local["candidates"], worstLocal=local["excursion"],
+                quiet=x["quiet_rms_rad_s"], acc=x["joint_acc_rms"], jerk=x["jerk_rms"], jointV=x["joint_speed_max"],
+                jointA=x["joint_acc_max"], added=x["added_cm"], slip=x["slip_cm"], ground=x["ground_max_mm"],
+                self=x["self_max_mm"], groundFrame=x.get("ground_frame_max_mm"), selfFrame=x["self_frame_max_mm"],
+                groundSeconds=x["ground_seconds"], selfSeconds=x["self_seconds"], checks=x["interpolated_checks"],
+                limit=x["limit_max"], tendon=x["tendon_max"], velocity=x["velocity_max"],
+                seconds=warm+solve, initSeconds=warm, solveSeconds=solve, reviewSeconds=report["review_s"],
+                orders=x["order_windows"], touchWindows=x["touch_windows"], quantization=audit["quantization_rad"])
+
+
+def read_record(root, record, scale, method, review="review", label="audit"):
+    folder = root / record["id"] / scale
+    name, file = method+".json", method+".npz"
+    meta = load(folder / name)
+    report = load(folder / review / name)
+    audit = load(folder / label / name)
+    if (record != audit["record"] or audit["review_hash"] != file_hash(folder / review / name)
+            or audit["trace_hash"] != file_hash(folder / label / file)
+            or meta["output_sha256"] != audit["source"] or report["export_sha256"] != file_hash(folder / file)
+            or report["trace_sha256"] != file_hash(folder / review / file)):
+        raise ValueError("unpaired or damaged evidence")
+    with np.load(folder / review / file, allow_pickle=False) as main, np.load(folder / label / file,
+                                                                           allow_pickle=False) as extra:
+        arrays = traces(main, extra)
+    metrics = summarize(arrays)
+    row = report_row(record, meta, report, audit)
+    row.update(metrics)
+    row.update(within80_20=bool(row["wristMax"] <= 80. and row["ankleMax"] <= 20.),
+               pelvisDrift=bool(row["baseMax"] >= 50. or row["pelvisDegMax"] >= 30.))
+    return row, arrays, audit
+
+
+def combine(items):
+    rows = [x[0] for x in items]
+    def values(k):
+        return [r[k] for r in rows if r[k] is not None]
+    def total(k):
+        return sum(values(k))
+    result = summarize({k: np.concatenate([x[1][k] for x in items], axis=0) for k in items[0][1]})
+    issues = sum((Counter(r["issues"]) for r in rows), Counter())
+    for k in ("passed", "duration", "frames", "within80_20", "pelvisDrift", "checks", "world", "local", "excess",
+              "detour", "active", "suspects", "seconds", "reviewSeconds", "orders", "touchWindows",
+              "selfSeconds", "groundSeconds"):
+        result[k] = total(k)
+    for k in ("acc", "jerk", "quiet", "added", "slip", "noiseRms"):
+        result[k+"Clip"] = np.mean(values(k)) if values(k) else None
+    for k in ("ground", "groundFrame", "self", "selfFrame", "limit", "velocity", "tendon", "jointA", "jointV",
+              "worstLocal", "quantization"):
+        result[k] = max(values(k), default=None)
+    for k in ("suspects", "world", "local", "excess", "detour", "ground", "self"):
+        result[k+"Clips"] = sum(v > 0. for v in values(k))
+    result.update(n=len(rows), issues=dict(issues), timePerMin=60*total("seconds") / total("duration"),
+                  solver=dict(Counter(r["status"] or "other" for r in rows)),
+                  clean=sum(r["passed"] and not r["suspects"] for r in rows))
+    return clean(result)
+
+
+def paired(baseline, candidate, *, iterations=10000, seed=197703):
+    """Paired differences per recording. Percentile intervals resample recordings, never adjacent frames."""
+    ids = sorted(baseline)
+    if ids != sorted(candidate):
+        raise ValueError("paired comparison requires all recordings")
+    for i in ids:
+        if any(baseline[i][k] != candidate[i][k] for k in ("clip", "dataset", "frames", "policy")):
+            raise ValueError("cannot pair these recordings")
+    deltas = {}
+    for metric in PAIRED:
+        valid = [i for i in ids if baseline[i][metric] is not None and candidate[i][metric] is not None]
+        if not valid:
+            continue
+        d = np.array([candidate[i][metric] - baseline[i][metric] for i in valid], float)
+        if not np.isfinite(d).all():
+            raise ValueError("non-finite measure")
+        rng = np.random.default_rng(seed)
+        draws = rng.integers(0, len(d), size=(iterations, len(d)))
+        ci = np.percentile(np.median(d[draws], axis=1), [2.5, 97.5]) if iterations else []
+        deltas[metric] = dict(n=len(d), median=np.median(d), mean=np.mean(d), ci95=ci,
+                              better=np.sum(d < -1e-6), tied=np.sum(np.abs(d) <= 1e-6), worse=np.sum(d > 1e-6))
+    # Descriptive only. A reference envelope is never used for fitting, filtering clips or a quality decision.
+    sensitivity = {}
+    for slack in (0, 2, 5):
+        subset = [i for i in ids if all(candidate[i][k] <= max(10., baseline[i][k]) + slack
+                                       for k in ("wrist95", "ankle95"))]
+        sensitivity[str(slack)] = dict(n=len(subset), passed=sum(candidate[i]["passed"] for i in subset))
+    return clean(dict(n=len(ids), paired=deltas, sensitivity=sensitivity,
+                      recovered=[i for i in ids if candidate[i]["passed"] > baseline[i]["passed"]],
+                      regressed=[i for i in ids if candidate[i]["passed"] < baseline[i]["passed"]]))
+
+
+def csv_file(path, rows):
+    if not rows:
+        return
+    with path.open("x", encoding="utf-8-sig", newline="") as f:
+        keys = dict.fromkeys(k for row in rows for k in row)
+        writer = csv.DictWriter(f, list(keys))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def subsets(records):
+    by = defaultdict(list)
+    for i, r in enumerate(records):
+        by["all"].append(i)
+        for k in ("dataset", "group"):
+            by[r[k]].append(i)
+    return by
+
+
+def components(root, batch, sets):
+    data = []
+    for r in batch:
+        with np.load(root/r["id"]/"scale_components.npz", allow_pickle=False) as z:
+            data.append(dict(z))
+    return {g: {k: dist("", np.concatenate([data[i][k] for i in ids]), tail=True) for k in data[0]}
+            for g, ids in sets.items()}
+
+
+def tabulate(args):
+    batch = records(args)
+    methods = pairs(args.methods, args.scales)
+    sets = subsets(batch)
+    rows, tables, stages, windows, contacts, events = {}, {}, [], [], [], []
+    for scale, method in methods:
+        key = f"{scale}/{method}"
+        items = []
+        for rec in batch:
+            row, arrays, evidence = read_record(args.out, rec, scale, method, args.review, args.label)
+            items.append((row, arrays))
+            for stage, info in evidence["stages"].items():
+                desc = dict(clip=row["clip"], method=key, stage=stage)
+                stages.append(dict(**desc, candidates=info["candidates"], excursion=info["excursion"],
+                                   **info["counts"]))
+                windows.extend(dict(**desc, **item) for item in info["windows"])
+                events.extend(dict(**desc, **item) for item in info["events"])
+            contacts.extend(dict(clip=row["clip"], method=key, **item) for item in evidence["touch"])
+        tables[key] = {g: combine([items[i] for i in indexes]) for g, indexes in sets.items()}
+        rows[key] = {item[0]["clip"]: item[0] for item in items}
+        v = tables[key]["all"]
+        print(key, len(items), "W A base float jerk suspects pass",
+              *[round(float(v[k]), 2) if v[k] is not None else "-" for k in
+                ("wrist95", "ankle95", "base95", "float95", "jerkClip", "suspects", "passed")], flush=True)
+    comparisons = {base: {k: paired(rows[base], rows[k], iterations=args.iterations)
+                          for k in rows if k != base} for base in args.compare}
+    result = dict(version=versions(robot()), manifest_hash=file_hash(args.manifest), split=args.split,
+                  bootstrap=args.iterations, samples=len(batch), summary=tables, paired=comparisons,
+                  components=components(args.out, batch, sets), recordings=rows)
+    dest = args.dest
+    dest.mkdir(parents=True, exist_ok=False)
+    dump(dest / "summary.json", result)
+    csv_file(dest / "recordings.csv", [x for a in rows.values() for x in a.values()])
+    csv_file(dest / "summary.csv", [dict(method=k, stratum=s, **v) for k, b in tables.items() for s, v in b.items()])
+    csv_file(dest / "contrasts.csv", [dict(reference=b, method=k, measure=m, **stat)
+                                      for b, col in comparisons.items() for k, item in col.items()
+                                      for m, stat in item["paired"].items()])
+    csv_file(dest / "stages.csv", stages)
+    csv_file(dest / "windows.csv", windows)
+    csv_file(dest / "near-contact.csv", contacts)
+    csv_file(dest / "excursions.csv", events)
+    return result
+
+
+def main():
+    p = parser()
+    p.add_argument("--methods", nargs="+", required=True)
+    p.add_argument("--compare", nargs="+", default=["team/hierarchy"])
+    p.add_argument("--review", default="review")
+    p.add_argument("--label", default="audit")
+    p.add_argument("--iterations", type=int, default=10000)
+    p.add_argument("--dest", type=Path, required=True)
+    args = p.parse_args()
+    if args.dest.exists() or args.iterations < 0 or not args.label.isidentifier() or not args.review.isidentifier():
+        p.error("use a fresh report destination, valid labels and non-negative bootstrap count")
+    tabulate(args)
+
+
+if __name__ == "__main__":
+    main()
