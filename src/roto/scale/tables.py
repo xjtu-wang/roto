@@ -15,6 +15,7 @@ from .study import parser, records, robot
 PAIRED = (
     "wrist95", "ankle95", "wrist99", "ankle99", "wristMax", "ankleMax", "relativeW95", "relativeA95",
     "base95", "pelvisDeg95", "chestDeg95", "wristDeg95", "ankleDeg95", "upper95", "forearm95", "leg95",
+    "thigh95", "shin95", "kneePos95", "relKnee95",
     "float95", "planted95", "extraMean", "slide95", "totalMean", "touch95", "touchMax",
     "miss", "peakErrMean", "phase95", "speedErrMean", "speedPhase95", "quiet", "acc", "jerk", "noiseRms",
     "world", "suspects", "worstLocal", "longArcs", "worstLong", "ground", "self", "limit", "velocity",
@@ -47,6 +48,7 @@ def summarize(arrays):
             metrics.update(dist(prefix, arrays[prefix], tail=True))
     for name in ("pelvisDeg", "chestDeg", "wristDeg", "ankleDeg", "leg", "upper", "forearm",
                  "planted", "extra", "slide", "total", "ownBase", "ownRelW", "ownRelA",
+                 "thigh", "shin", "kneePos", "ownKnee", "relKnee",
                  "nativeW", "nativeA", "r3W", "r3A", "oldW", "oldA", "loss"):
         metrics.update(dist(name, arrays[name]))
     for k, x in (("noise", arrays["noise"]),):
@@ -77,6 +79,9 @@ def traces(main, audit):
         x = main[k]
         out[w], out[a] = x[:, :2], x[:, 2:]
     own = audit["own_relative"]
+    out.update(thigh=audit["leg_deg"][:, :2], shin=audit["leg_deg"][:, 2:])
+    for short, name in (("kneePos", "team_knee"), ("ownKnee", "own_knee"), ("relKnee", "relative_knee")):
+        out[short] = audit[name] if name in audit else np.empty((0, 2))
     if "swivel_deg" in audit:
         out.update(swivel=audit["swivel_deg"], observable=audit["swivel_strict"])
     out.update(ownRelW=own[:, :2], ownRelA=own[:, 2:], base=audit["team_base"], ownBase=audit["own_base"],

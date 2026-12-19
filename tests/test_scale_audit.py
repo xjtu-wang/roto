@@ -92,3 +92,16 @@ def test_swivel_comparison_uses_identical_observable_frames():
     assert comparison["elbow"]["n"] == 3
     assert comparison["elbow"]["opposite"] == [1, 0]
     assert comparison["knee"] == dict(clips=0, n=0)
+
+
+def test_common_and_own_knee_measurements_do_not_conflate_pelvis_motion():
+    from roto.scale.audit import knee_residuals
+
+    p, team, own = np.zeros((3, 14, 3)), np.zeros((3, 22, 3)), np.zeros((3, 22, 3))
+    team[:, 4:6, 0] = (-.1, .1)
+    own[:, 4:6] = team[:, 4:6] + [0., .004, 0.]
+    p[:, 4:6] = own[:, 4:6]
+    p[..., 2] += .003
+    out = knee_residuals(p, own, team)
+    for key, expected in (("own_knee", 3.), ("team_knee", 5.), ("relative_knee", 4.)):
+        np.testing.assert_allclose(out[key], np.full((3, 2), expected))

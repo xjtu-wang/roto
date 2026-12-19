@@ -56,6 +56,14 @@ def degrees(a, b):
     return np.rad2deg(np.arccos(np.clip(np.sum(unit(a)*unit(b), axis=-1), -1., 1.)))
 
 
+def knee_residuals(p, body, team):
+    """World and root-relative knee distances in mm. Body and team use the anatomical 22-point layout."""
+    q = p[:, 4:6]
+    error = q-team[:, 4:6]
+    return dict(own_knee=distance(q-body[:, 4:6]), team_knee=distance(error),
+                relative_knee=distance(error-(p[:, :1]-team[:, :1])))
+
+
 def phase_rows(robot, ev, goals, review, poses, soles):
     """Evaluate both flanks in addition to prominence, always against the same team-scale target."""
     motion = ev.motion
@@ -216,6 +224,7 @@ def enrich(r, m, ev, goals, review, trace, q, p, R, scale, *, own=None):
                   speed_ratio=np.array([x["ratio"] for x in review["speed_peaks"]]),
                   speed_hit=np.array([x["hit"] for x in review["speed_peaks"]], dtype=float),
                   speed_phase=np.array([x["abs_ms"] for x in review["speed_peaks"]]))
+    arrays.update(knee_residuals(p, body, head))
     return arrays, contacts
 
 

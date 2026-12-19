@@ -8,15 +8,18 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from PIL import Image, ImageDraw, ImageFont
 from scipy.spatial.transform import Rotation
 
 from roto import load_robot
 from roto.quality.files import export
-from roto.scale import render as entry
 from roto.scale.controls import elbow_orbit
 from roto.scale.counterfactual import known
 from roto.scale.overlap import project
+
+Image = pytest.importorskip("PIL.Image", reason="replays need the quality dependency group")
+ImageDraw = pytest.importorskip("PIL.ImageDraw")
+ImageFont = pytest.importorskip("PIL.ImageFont")
+entry = pytest.importorskip("roto.scale.render")
 
 
 @pytest.fixture(scope="module")
