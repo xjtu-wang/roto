@@ -9,7 +9,7 @@ import conftest
 from roto import load_robot
 from roto.quality.evidence import Policy, forearm_depth, support_events
 from roto.quality.files import export
-from roto.quality.replay import Geometry, read_export
+from roto.quality.replay import Geometry, read_export, substeps
 from roto.quality.source import file_hash, read
 from roto.quality.verify import Verifier, branch_signal
 
@@ -51,6 +51,9 @@ def test_replay_recomputes_geometry_and_joint_motion(sample, tmp_path):
     assert {"ground", "velocity", "limit"} <= {e["kind"] for e in r["events"]}
     assert r["metrics"]["ground_max_mm"] > 25.
     assert r["metrics"]["interpolated_checks"] > 0
+    ankles = {e["part"] for e in r["events"] if e["kind"] == "ground" and e["start"] <= 6 <= e["stop"]}
+    assert ankles == {"left_ankle_roll_link", "right_ankle_roll_link"}
+    assert all(e["evidence"]["duration_s"] > 0. for e in r["events"] if e["kind"] == "ground")
     with np.load(path) as z:
         fields = dict(z)
     for field in ("qvel", "time", "joint_names", "source_frame"):
@@ -61,6 +64,15 @@ def test_replay_recomputes_geometry_and_joint_motion(sample, tmp_path):
     export(path, broken, m, robot, {})
     unknown = Verifier(robot, m, geometry=geo).check(path)
     assert unknown["metrics"]["ground_max_mm"] is None and not unknown["supports"]
+
+
+def test_nested_intervals_retain_all_quarter_frames():
+    cfg = Policy()
+    steps = substeps([0., .105, .2, .9], [0., 0., 0., 2.], cfg)
+    assert steps.tolist() == [4, 4, 8, 8]
+    assert all({.25, .5, .75} <= set(np.arange(n) / n) for n in steps)
+    with pytest.raises(ValueError, match="powers"):
+        Policy(min_substeps=3)
 
 
 def test_compensating_flip_vs_fast_punch():

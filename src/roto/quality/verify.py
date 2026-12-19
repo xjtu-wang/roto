@@ -20,6 +20,17 @@ CHAINS = {
 }
 
 
+def validate_g1(model):
+    """The chain indices above refer to this particular joint layout."""
+    sides = ("left", "right")
+    leg = ("hip_pitch", "hip_roll", "hip_yaw", "knee", "ankle_pitch", "ankle_roll")
+    arm = ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow", "wrist_roll", "wrist_pitch", "wrist_yaw")
+    joints = [f"{s}_{j}" for s in sides for j in leg] + ["waist_yaw", "waist_roll", "waist_pitch"]
+    joints.extend(f"{s}_{j}" for s in sides for j in arm)
+    if [model.joint(i).name for i in range(1, model.njnt)] != [n + "_joint" for n in joints]:
+        raise ValueError("chain and sole verification requires the G1 joint layout")
+
+
 def percentile(x, p):
     return float(np.percentile(x, p)) if np.size(x) else None
 
@@ -71,6 +82,7 @@ class Verifier:
     def __init__(self, robot, motion, cfg=Policy(), geometry=None):
         self.cfg, self.robot, self.motion = cfg, robot, motion
         self.g = geometry or Geometry(robot)
+        validate_g1(self.g.model)
         self.evidence = Evidence(motion, robot, cfg)
         self.t, self.fps = motion.time, motion.source.fps
         self.id = motion.meta["record"]["id"]
@@ -78,7 +90,7 @@ class Verifier:
 
     def add(self, kind, part, a, b, peak, value, severity, evidence, confidence=.95):
         a, b, peak = int(a), int(b), int(peak)
-        key = f"{self.id}/{kind}/{part}/{a}/{b}/{peak}"
+        key = f"{self.id}/{kind}/{part}/{a}/{b}/{peak}/{evidence.get('sample', '')}"
         event = dict(id=hashlib.sha256(key.encode()).hexdigest()[:16], clip=self.id, kind=kind, part=part,
                      start=a, stop=b, peak=peak, source_frame=self.motion.source_frame[peak],
                      time_s=self.t[peak], value=float(value), severity=severity, confidence=confidence,
@@ -116,19 +128,21 @@ class Verifier:
             m[name + "_max_mm"] = max(float(error.max()), 0.)
             m[name + "_seconds"] = duration(r.times, error > tol)
             m[name + "_frame_max_mm"] = max(float(error[r.samples % 1 == 0].max()), 0.)
-            keys = r.ground_body if name == "ground" else r.pair
-            for ix in np.unique(keys[error > tol]):
-                for i, j in spans((keys == ix) & (error > tol)):
-                    t = int(i + error[i:j + 1].argmax())
+            for (kind, ix), (depth, where) in r.penetrations.items():
+                if kind != name:
+                    continue
+                for i, j in spans(depth > tol):
+                    t = int(i + depth[i:j + 1].argmax())
                     if name == "ground":
-                        part, points = g.names[ix], r.ground_point[t]
+                        part = g.names[ix]
                     else:
                         part = "/".join(g.names[b] for b in g.pairs.body_pairs[ix])
-                        points = r.witness[t]
+                    seg = r.times[max(i - 1, 0):j + 2]
+                    mask = np.arange(max(i - 1, 0), min(j + 2, len(r.times)))
                     self.add(name, part, np.floor(r.samples[i]), np.ceil(r.samples[j]), np.rint(r.samples[t]),
-                             error[t], "severe", dict(depth_mm=error[t], sample=r.samples[t], nearest_m=points,
-                                                       start_fraction=r.samples[i], end_fraction=r.samples[j],
-                                                       between=bool(r.samples[t] % 1), tolerance_mm=tol))
+                             depth[t], "severe", dict(depth_mm=depth[t], sample=r.samples[t], nearest_m=where[t],
+                             start_fraction=r.samples[i], end_fraction=r.samples[j], tolerance_mm=tol,
+                             duration_s=duration(seg, (mask >= i) & (mask <= j)), between=bool(r.samples[t] % 1)))
         m["interpolated_checks"] = len(r.samples) - len(r.q)
         for name, err in g.limits(r.q, r.v).items():
             m[name + "_max"] = err.max(initial=0.)

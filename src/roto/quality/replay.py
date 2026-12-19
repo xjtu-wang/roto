@@ -12,6 +12,13 @@ SIDES = ("left", "right")
 CORNERS = ("heel_inner", "heel_outer", "toe_inner", "toe_outer")
 
 
+def substeps(extent, angle, cfg):
+    """Always retain the same midpoints when slot travel or a joint sweep triggers a denser check."""
+    required = np.maximum(np.asarray(extent) / cfg.step_m, np.asarray(angle) / cfg.step_rad)
+    bounded = np.clip(required, cfg.min_substeps, cfg.max_substeps)
+    return (2 ** np.ceil(np.log2(bounded))).astype(int)
+
+
 def read_export(file, model, motion):
     with np.load(file, allow_pickle=False) as z:
         expected = [model.joint(j).name for j in range(model.njnt)]
@@ -91,6 +98,7 @@ class Replay:
     samples: np.ndarray
     times: np.ndarray
     ground_point: np.ndarray
+    penetrations: dict
 
 
 class Geometry:
@@ -106,6 +114,7 @@ class Geometry:
         self.local = robot.slots["local_pos"].astype(float)
         self.pairs = collision.CollisionPairs(m, collision.tree_pairs(m))
         self.names = [m.body(i).name for i in range(m.nbody)]
+        self.visual_bodies = m.geom_bodyid[self.gids]
 
     def limits(self, q, v):
         m = self.model
@@ -130,7 +139,21 @@ class Geometry:
         j = int(z.argmin())
         g = self.gids[j]
         point = d.geom_xpos[g] + d.geom_xmat[g].reshape(3, 3) @ self.verts[j]
-        return (z[j], rec.dist[i], i, np.stack((rec.p1[i], rec.p2[i])), m.geom_bodyid[g], point)
+        # The minimum alone would hide a second simultaneous ankle or body-pair violation.
+        hits = {}
+        if z[j] < 0:
+            below = np.flatnonzero(z < 0)
+            ids = self.visual_bodies[below]
+            for body in np.unique(ids):
+                candidates = below[ids == body]
+                k = candidates[z[candidates].argmin()]
+                geom = self.gids[k]
+                pos = d.geom_xpos[geom] + d.geom_xmat[geom].reshape(3, 3) @ self.verts[k]
+                hits["ground", int(body)] = (-1000. * z[k], pos)
+        if rec.dist[i] < 0:
+            for k in np.flatnonzero(rec.dist < 0):
+                hits["self", int(k)] = (-1000. * rec.dist[k], np.stack((rec.p1[k], rec.p2[k])))
+        return (z[j], rec.dist[i], i, np.stack((rec.p1[i], rec.p2[i])), m.geom_bodyid[g], point, hits)
 
     def replay(self, path, motion, cfg):
         m, d = self.model, self.data
@@ -149,8 +172,7 @@ class Geometry:
         extent = np.linalg.norm(np.diff(slots, axis=0), axis=2).max(1)
         dq = difference(q[:-1], q[1:]) if n > 1 else np.empty((0, m.nv))
         angle = np.abs(dq[:, 3:]).max(1)
-        subdiv = np.ceil(np.maximum(extent / cfg.step_m, angle / cfg.step_rad)).astype(int)
-        subdiv = np.clip(subdiv, 1, cfg.max_substeps)
+        subdiv = substeps(extent, angle, cfg)
         dense, samples = [], []
         for t, count in enumerate(subdiv):
             samples.append(float(t))
@@ -162,6 +184,14 @@ class Geometry:
                 dense.append(self.forward(pose))
         dense.append(checks[-1])
         samples.append(float(n - 1))
-        low, gap, pair, witness, body, point = map(np.array, zip(*dense))
+        low, gap, pair, witness, body, point, hit_rows = zip(*dense)
+        penetrations = {}
+        for t, hits in enumerate(hit_rows):
+            for key, (depth, contact) in hits.items():
+                if key not in penetrations:
+                    penetrations[key] = (np.zeros(len(samples)), {})
+                size, where = penetrations[key]
+                size[t], where[t] = depth, contact
+        low, gap, pair, witness, body, point = map(np.array, (low, gap, pair, witness, body, point))
         return Replay(q, v, pos, rot, slots, soles, low, gap, pair, witness, body, np.asarray(samples),
-                      np.interp(samples, np.arange(n), motion.time), point)
+                      np.interp(samples, np.arange(n), motion.time), point, penetrations)

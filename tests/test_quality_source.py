@@ -21,6 +21,12 @@ def test_soma_path_reuses_native_scale_slots_and_raw_clock(tmp_path):
     m = Motion.load(tmp_path / "result.npz")
     np.testing.assert_array_equal(m.joints, motion.joints)
     np.testing.assert_allclose(m.source_frame / m.meta["raw_fps"], m.time / np.sqrt(m.meta["scale"]))
+    with np.load(tmp_path / "result.npz") as z:
+        fields = dict(z)
+    for key in ("source_frame", "source_time", "parents"):
+        np.savez(tmp_path / "bad.npz", **{**fields, key: fields[key][::-1]})
+        with pytest.raises(ValueError, match="clock or skeleton"):
+            Motion.load(tmp_path / "bad.npz")
     with pytest.raises(ValueError, match="digest"):
         read({**row, "sha256": ""}, tmp_path, robot, rig=conftest.RIG)
 

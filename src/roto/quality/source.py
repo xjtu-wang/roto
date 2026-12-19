@@ -57,8 +57,18 @@ class Motion:
         with np.load(path, allow_pickle=False) as z:
             s = Source(float(z["fps"]), z["targets"], z["normals"], z["toe"], z["heel"])
             m = cls(s, z["joints"], z["frames"], z["source_frame"], json.loads(str(z["meta"])))
-            if not np.array_equal(z["time"], m.time) or not np.array_equal(z["joint_names"], JOINTS):
+            meta = m.meta
+            raw = timing.source_frames(meta["stop"] - meta["start"], meta["raw_fps"], meta["scale"]) + meta["start"]
+            if (not np.array_equal(z["time"], m.time) or not np.array_equal(z["joint_names"], JOINTS)
+                    or not np.array_equal(z["parents"], PARENTS) or not np.array_equal(z["source_frame"], raw)
+                    or not np.array_equal(z["source_time"], raw / meta["raw_fps"])):
                 raise ValueError("source clock or skeleton mismatch")
+            if (m.joints.shape != (len(raw), len(JOINTS), 3) or m.frames.shape != (*m.joints.shape, 3)
+                    or s.targets.ndim != 3 or s.targets.shape[0] != len(raw) or s.targets.shape[2] != 3
+                    or s.normal_targets.shape != s.targets.shape or s.toe.shape != (len(raw), 2, 3)
+                    or s.heel.shape != s.toe.shape or not all(np.isfinite(x).all() for x in
+                        (m.joints, m.frames, s.targets, s.normal_targets, s.toe, s.heel))):
+                raise ValueError("invalid human evidence or target shape")
             return m
 
 

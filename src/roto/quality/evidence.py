@@ -12,9 +12,10 @@ from .replay import CORNERS, SIDES, source_soles
 
 @dataclass(frozen=True)
 class Policy:
-    version: str = "g1-flat-1"
+    version: str = "g1-flat-2"
     step_m: float = .045
     step_rad: float = .20
+    min_substeps: int = 4
     max_substeps: int = 8
     ground_mm: float = 1.
     collision_mm: float = 2.
@@ -40,6 +41,12 @@ class Policy:
     order_m: float = .035
     touch_m: float = .065
     lost_m: float = .07
+
+    def __post_init__(self):
+        if not (0 < self.min_substeps <= self.max_substeps and self.step_m > 0 and self.step_rad > 0):
+            raise ValueError("invalid replay resolution")
+        if any(n & (n - 1) for n in (self.min_substeps, self.max_substeps)):
+            raise ValueError("substep counts must be powers of two so earlier samples cannot vanish")
 
     @property
     def fingerprint(self):
