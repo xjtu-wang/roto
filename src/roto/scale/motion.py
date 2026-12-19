@@ -12,6 +12,7 @@ from .guard import ENDS, LIMBS, confidence
 from .local import source_chain
 from .salience import Prominence
 from .soft import SoftSolver, Weights, radial
+from .spin import ArmSpin
 from .targets import BODIES, LENGTHS
 
 
@@ -44,6 +45,7 @@ class MotionCost:
     crossing: float = 0.         # front-to-back order and proximity at matched forearm fractions
     topology: float = 0.         # projected segment intersection on confident source frames
     separation: float = 0.       # avoid a spurious crossing on confidently separated source frames
+    spin: float = 0.             # chest-relative excess upper-arm twist rate
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -109,6 +111,7 @@ class MotionSolver(SoftSolver):
         super().__init__(robot, mapping, cost.tracking, human=human, max_iter=max_iter)
         self.temporal = temporal_weights(human, self.lam, cost.adaptive) if cost.adaptive else None
         self.arc = HingeTravel(human, cost.arc) if cost.arc else None
+        self.spin = ArmSpin(self.model, human) if cost.spin and self.T > 1 else None
         if cost.reserve:
             pad = np.minimum(np.deg2rad(3.), .20*(self.hinge_hi-self.hinge_lo))
             self.interior = self.hinge_lo+pad, self.hinge_hi-pad
@@ -174,6 +177,8 @@ class MotionSolver(SoftSolver):
     def frame(self, t, qt, with_jac, coll_cutoff=collision.DISTMAX):
         fr = super().frame(t, qt, with_jac, coll_cutoff)
         self.crossing.apply(t, self.data, fr, with_jac)
+        if self.spin is not None:
+            self.spin.observe(t, self.data, fr.bj if with_jac else None)
         if self.prominence is not None:
             self.prominence.observe(t, self.data, fr.bj if with_jac else None)
         self.trajectory[t] = self.data.xpos[self.end_bodies].ravel()
@@ -251,6 +256,14 @@ class MotionSolver(SoftSolver):
                     stages[i].H[self.hinge_dof, self.hinge_dof] += diag[i]
         if self.temporal is not None:
             terms.smooth += .5 * np.sum((self.temporal-self.lam) * c**2)
+        if self.spin is not None:
+            residual, left, right = self.spin.residual(with_jac)
+            value, g, h = velocity_loss(residual, 2., self.motion_cost.spin)
+            terms.smooth += value
+            if with_jac:
+                rhs = np.divide(-g, h, out=np.zeros_like(g), where=h > 0.)
+                for k in range(self.T-1):
+                    add_interval(stages[k], left[k], right[k], rhs[k], h[k])
         if self.motion_cost.rate and self.T > 1:
             value, gradient, curvature = velocity_loss(np.diff(q[:, 7:], axis=0)*self.fps,
                                                         self.rates, self.motion_cost.rate)
@@ -327,6 +340,10 @@ COSTS["balanced"] = replace(COSTS["signed"], prominence=15000., hand_returns=600
 COSTS["bounded"] = replace(COSTS["balanced"], arc=10.)
 COSTS["interior"] = replace(COSTS["bounded"], reserve=160.)
 COSTS["reserve80"] = replace(COSTS["bounded"], reserve=80.)
+COSTS["spin"] = replace(COSTS["bounded"], spin=.36)
+COSTS["spin2"] = replace(COSTS["bounded"], spin=1.44)
+COSTS["returns"] = replace(COSTS["bounded"], separate=True)
+COSTS["returns2"] = replace(COSTS["returns"], prominence=30000.)
 
 
 def ablations(cost):
@@ -376,6 +393,8 @@ def ablations(cost):
         variants.update(topology=replace(cost, topology=0.))
     if cost.separation:
         variants.update(separation=replace(cost, separation=0.))
+    if cost.spin:
+        variants.update(spin=replace(cost, spin=0.))
     return variants
 
 
