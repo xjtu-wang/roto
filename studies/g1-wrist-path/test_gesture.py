@@ -43,10 +43,15 @@ def test_profiles(pair):
     assert short[1] != gesture.recipe("b" if pair[0] == "q" else "q")[1]
 
 
-def test_direct_matches_controlled_run(fixture, tmp_path):
+def test_direct_matches_controlled_run(fixture, tmp_path, capsys):
     one, parent = tmp_path/"one", tmp_path/"reference"
     argv = [*fixture, "--out", str(one), "--profile", "q40", "--controls"]
     gesture.main(argv)
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result["recordings"] == 1
+    assert sorted(result["methods"]) == ["team/hierarchy", "team/quadratic-track40"]
+    for totals in result["methods"].values():
+        assert totals["evaluated"] == 1 == totals["screened"]+totals["pending"]
     gesture.main(argv)
     gesture.main([*fixture, "--out", str(parent), "--profile", "q"])
     cfg = load(one/"settings.json")
@@ -120,3 +125,12 @@ def test_invalid_source_and_unknown_profile(profile, tmp_path):
 def test_brief_event_review():
     row = dict(issues={}, suspects=1, longArcs=0, elbowWindows=0, kneeWindows=0)
     assert pipeline.disposition(row, {"issues": {"ground": 2}}) == {"short_window": 1, "dense_ground": 2}
+
+
+def test_help_only_includes_real_controls(capsys):
+    with pytest.raises(SystemExit) as exc:
+        gesture.parse(["--help"])
+    assert exc.value.code == 0
+    output = capsys.readouterr().out
+    assert "--profile" in output and "hierarchy" in output and "16 subdivisions" in output
+    assert "plain" not in output and "firm" not in output

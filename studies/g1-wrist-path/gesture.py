@@ -32,13 +32,24 @@ PROFILES = {
 
 def parse(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-                                add_help=False, allow_abbrev=False)
+                                allow_abbrev=False, epilog="""Input options
+  source                        A BVH, AMASS stageii NPZ, or manifest JSON
+  --out PATH                    New folder or a matching run to resume
+  --dataset boneseed|lafan|amass   Use with a single file
+  --start N --count N           Original frame range for single LAFAN or AMASS recordings
+  --split dev|test|probe|blind  Select a manifest split
+  --ids ID [ID ...]             Restrict the split to these IDs
+  --rig PATH                    Matching SOMA-X rig for BONES-SEED
+  --smplx PATH                  AMASS model directory
+  --scales team native r3       One or more mappings (default team)
+  --workers N                   Number of processes (default 1)
+  --controls                    Also audit the hierarchy seed
+  --dense                       Included in every run, with 16 subdivisions per interval
+
+Read the separate method counts and screened.json / pending.json before using exports.
+""")
     p.add_argument("--profile", choices=PROFILES, required=True, help="b = reduced near-target gradients, "
                    "q = constant quadratic precision, optional 18/40 = angular reference filter width in ms")
-    if any(x in argv for x in ("--help", "-h")):
-        p.print_help()
-        print("\nInput options follow. --dense is always on. --controls additionally audits hierarchy.\n")
-        pipeline.arguments(["-h"])
     profile, other = p.parse_known_args(argv)
     args, records = pipeline.arguments(other)
     args.profile = profile.profile
@@ -188,8 +199,12 @@ def main(argv=None):
     results = [collect(r, args, scale, tag) for r in records for scale in args.scales for tag in names]
     for group in ("screened", "pending"):
         pipeline.write_once(output/(group+".json"), [r for r in results if bool(r["review"]) == (group == "pending")])
-    print(json.dumps(dict(profile=args.profile, screened=sum(not r["review"] for r in results),
-                          evaluated=len(results), out=str(output))), flush=True)
+    counts = {}
+    for item in results:
+        group = counts.setdefault(item["method"], dict(evaluated=0, screened=0, pending=0))
+        group["evaluated"] += 1
+        group["pending" if item["review"] else "screened"] += 1
+    print(json.dumps(dict(profile=args.profile, recordings=len(records), methods=counts, out=str(output))), flush=True)
 
 
 if __name__ == "__main__":
