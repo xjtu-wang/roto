@@ -7,11 +7,12 @@ import time
 import traceback
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
 
+from .. import kin
 from ..retarget import Solver, SqpConfig, problem_from_source, warm
 from ..retarget.clip import versions
 from .accept import active, compare, guard, matches, windows
@@ -61,6 +62,26 @@ def settings(category, weight=1.):
                    endpoints=category in ("endpoint", "support", "relations", "peak"))
 
 
+def retry_modules(category, attempts, ids):
+    """Respond to a rejected proposal without changing either the hard bounds or the comparison policy."""
+    failed = [a for a in attempts if not a["accepted"] and set(a["targets"]).intersection(ids)]
+    module = settings(category, .5 if failed else 2.)
+    if failed and category in ("peak", "relations"):
+        reasons = failed[-1]["reasons"]
+        if any("float" in r or "slip" in r or r.startswith("support:") for r in reasons):
+            module = replace(module, support=True)
+    return module
+
+
+def trial_poses(model, old, new, shorten):
+    """At most three exports per round. Retractions use the same root convention as the replay."""
+    yield 1., new
+    if shorten:
+        step = kin.differentiate(model, old, new)
+        for fraction in (.75, .5):
+            yield fraction, kin.integrate(model, old, step, fraction)
+
+
 def summarize_events(original, final, attempted):
     def summarize(e):
         remaining = active(final["events"], [e])
@@ -83,7 +104,7 @@ def run_arm(v, original, initial, out, mode, seconds, provenance, *, force_modul
     best, path, current = original, initial, v
     rounds = Counter()
     reason = "no_more_hypotheses"
-    while best["events"] and time.perf_counter() < deadline:
+    while (best["events"] or (force_modules is not None and not attempts)) and time.perf_counter() < deadline:
         if mode == "continue":
             if attempts:
                 reason = "native_stop"
@@ -112,9 +133,7 @@ def run_arm(v, original, initial, out, mode, seconds, provenance, *, force_modul
                     grow = round(.32 * v.fps)
                     region["first"] = max(0, region["first"] - grow)
                     region["last"] = min(best["frames"] - 1, region["last"] + grow)
-                rejected = any(not a["accepted"] and set(a["targets"]).intersection(ids) for a in attempts)
-                weight = (0.5 if rejected else 2.) if retry else 1.
-                module = settings(category, weight)
+                module = retry_modules(category, attempts, ids) if retry else settings(category)
                 break
             if region is None:
                 break
@@ -122,9 +141,9 @@ def run_arm(v, original, initial, out, mode, seconds, provenance, *, force_modul
         attempted.update(ids)
         rounds.update(ids)
         index = len(attempts) + 1
-        candidate = out / f"try-{index:02d}.npz"
         begin = time.perf_counter()
-        log = dict(index=index, **region, targets=ids, accepted=False, modules=asdict(module) if module else None)
+        log = dict(index=index, **region, targets=ids, accepted=False, modules=asdict(module) if module else None,
+                   candidates=[])
         attempts.append(log)
         old = current.r.q
         try:
@@ -147,21 +166,33 @@ def run_arm(v, original, initial, out, mode, seconds, provenance, *, force_modul
             if np.array_equal(old, q):
                 log.update(reasons=["stationary_or_infeasible"])
                 continue
-            export(candidate, q, v.motion, v.robot, dict(mode=mode, versions=provenance, input=initial.name,
-                   modules=log["modules"], window=[region["first"], region["last"]]),
-                   frozen=(path, region["first"], region["last"]))
-            trial = copy.copy(current)
-            record = trial.check(candidate)
-            dump(candidate.with_suffix(".json"), record)
-            log.update(compare(original, best, record, targets))
-            log["max_changed_rad"] = float(np.abs(q[:, 7:] - old[:, 7:]).max())
-            if time.perf_counter() >= deadline:
-                log["accepted"] = False
-                log["reasons"].append("time_limit")
-                reason = "time_limit"
+            shorten = mode == "targeted" and region["family"] in ("support", "relations", "peak", "jitter", "endpoint")
+            for alpha, proposal in trial_poses(v.g.model, old, q, shorten):
+                suffix = "" if alpha == 1 else f"-{round(100 * alpha)}"
+                candidate = out / f"try-{index:02d}{suffix}.npz"
+                export(candidate, proposal, v.motion, v.robot,
+                       dict(mode=mode, versions=provenance, input=initial.name, parent_sha256=best["export_sha256"],
+                            modules=log["modules"], window=[region["first"], region["last"]], fraction=alpha),
+                       frozen=(path, region["first"], region["last"]))
+                trial = copy.copy(current)
+                record = trial.check(candidate)
+                dump(candidate.with_suffix(".json"), record)
+                verdict = compare(original, best, record, targets)
+                verdict.update(file=candidate.name, fraction=alpha, sha256=record["export_sha256"],
+                               max_changed_rad=float(np.abs(proposal[:, 7:] - old[:, 7:]).max()))
+                if time.perf_counter() >= deadline:
+                    verdict["accepted"] = False
+                    verdict["reasons"].append("time_limit")
+                    reason = "time_limit"
+                log["candidates"].append(verdict)
+                log.update(verdict)
+                if verdict["accepted"]:
+                    best, path, current = record, candidate, trial
+                    break
+                if reason == "time_limit" or not (verdict["cleared"] or verdict["improved"]):
+                    break
+            if reason == "time_limit":
                 break
-            if log["accepted"]:
-                best, path, current = record, candidate, trial
         except (ValueError, RuntimeError, FloatingPointError) as ex:
             log.update(reasons=["solver_error"], error=str(ex))
         finally:
@@ -196,7 +227,7 @@ def job(args):
         original = load(audit / name / (label + ".json"))
         if original.get("fallback") or info["methods"][label]["fallback"]:
             return dict(id=name, status="unresolved")
-        if not original["events"]:
+        if not original["events"] and mode in ("paired", "continue", "targeted"):
             return dict(id=name, status=original["status"], skipped=True)
         file = runs / name / (label + ".npz")
         if file_hash(human) != original["input_sha256"] or file_hash(file) != original["export_sha256"]:
@@ -253,7 +284,7 @@ def main():
     names = sorted(args.inputs.glob(f"{args.split}-*/human.npz"))
     if args.clip:
         names = [x for x in names if x.parent.name in args.clip]
-    if not names or args.seconds <= 0:
+    if not names or args.seconds <= 0 or args.workers < 1 or (args.clip and len(names) != len(set(args.clip))):
         p.error("require inputs and a positive time budget")
     jobs = [(x, args.runs, args.audit, args.out, args.start, args.seconds, args.mode) for x in names]
     errors = 0

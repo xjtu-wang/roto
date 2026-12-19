@@ -10,7 +10,9 @@ from roto.quality.accept import GUARDS, compare, windows
 from roto.quality.constraints import Modules, Rows
 from roto.quality.files import export
 from roto.quality.refine import Refiner, constrained_step
+from roto.quality.repair import retry_modules, trial_poses
 from roto.quality.source import file_hash, read
+from roto.quality.trajectory import difference
 from roto.quality.verify import Verifier
 
 
@@ -59,6 +61,26 @@ def test_sparse_rows_share_a_contact_anchor():
     rows.add([(2, np.eye(2)), (4, -np.eye(2))], [0., 0.], [0., 0.])
     m, _, _ = rows.build()
     np.testing.assert_allclose(m @ np.tile([.1, .2], 3), 0.)
+
+
+def test_retracts_pose_in_tangent_space_and_enables_contact_after_regression():
+    from roto import kin
+
+    robot = load_robot("unitree_g1")
+    model = kin.load_model(robot.model_path)
+    q = np.tile(robot.bind_qpos, (4, 1))
+    delta = np.zeros((4, model.nv))
+    delta[1:3, [0, 4, 17]] = [.12, .7, -.9]
+    goal = kin.integrate(model, q, delta)
+    goal[:, 3:7] *= -1
+    steps = list(trial_poses(model, q, goal, True))
+    assert len(steps) == 3 and len(list(trial_poses(model, q, goal, False))) == 1
+    for f, y in steps:
+        np.testing.assert_allclose(difference(q, y), delta * f, atol=1e-12)
+    attempts = [dict(targets=["id"], accepted=False, reasons=["new_or_moved:float:left_heel_inner"])]
+    m = retry_modules("peak", attempts, ["id"])
+    assert m.geometry and m.peaks and m.support and m.weight == .5
+    assert not retry_modules("peak", attempts, ["other"]).support
 
 
 def test_sparse_qp_obeys_both_signs_equalities_and_timeout():
