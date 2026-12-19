@@ -26,3 +26,31 @@ Each receipt attributes the cost of both hierarchy solves to its seed.
 When both arms are evaluated separately, count shared solves once.
 Candidate selection is a separate analysis. No run replaces a pipeline
 selection or changes the original screening rules.
+
+## Holding the rest of the body fixed
+
+A second diagnostic uses the archived primary refinement at full precision.
+For each arm, `free` and `hold` start with the same seven hinges from the
+projected R3 start of the original two-arm retry. The other coordinates come
+from the primary refinement. The `repeat` control starts at the unchanged
+primary. The restricted QP in `hold` and `repeat` has seven tangent variables
+per frame. It retains the full temporal terms, evaluates the original merit,
+and rejects trial poses outside the ground tolerance in place of a root lift.
+The common 16-step ceiling is per solve. No trajectory is spliced for release.
+
+```sh
+OUT=out/scale/armRestriction
+python studies/g1-side-seed/restricted.py "$RUN" "$OUT" --workers 10
+methods="team/glide-free-left team/glide-hold-left team/glide-repeat-left team/glide-free-right team/glide-hold-right team/glide-repeat-right"
+for job in review audit
+do
+    python -m roto.scale.$job "$OUT/manifest.json" --out "$OUT" --split test \
+        --methods $methods --workers 10
+done
+python -m roto.scale.review "$OUT/manifest.json" --out "$OUT" --split test \
+    --methods $methods --workers 10 --label dense --substeps 16
+```
+
+Use the original per-clip vetoes and independent dense replay to evaluate
+the candidates. These tests follow inspection of the held-out clips and
+do not change the frozen method or the original headline result.
