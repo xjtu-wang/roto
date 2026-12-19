@@ -46,6 +46,7 @@ class MotionCost:
     topology: float = 0.         # projected segment intersection on confident source frames
     separation: float = 0.       # avoid a spurious crossing on confidently separated source frames
     spin: float = 0.             # chest-relative excess upper-arm twist rate
+    knee: float = 0.             # soft preference against extension beyond the zero-flexion reference
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -112,6 +113,10 @@ class MotionSolver(SoftSolver):
         self.temporal = temporal_weights(human, self.lam, cost.adaptive) if cost.adaptive else None
         self.arc = HingeTravel(human, cost.arc) if cost.arc else None
         self.spin = ArmSpin(self.model, human) if cost.spin and self.T > 1 else None
+        if cost.knee:
+            joints = [self.model.joint(side+"_knee_joint") for side in ("left", "right")]
+            self.knee_pos = np.array([j.qposadr[0] for j in joints])
+            self.knee_dof = np.array([j.dofadr[0] for j in joints])
         if cost.reserve:
             pad = np.minimum(np.deg2rad(3.), .20*(self.hinge_hi-self.hinge_lo))
             self.interior = self.hinge_lo+pad, self.hinge_hi-pad
@@ -221,6 +226,12 @@ class MotionSolver(SoftSolver):
             if with_jac:
                 fr.g[6:] += cost.reserve*e
                 fr.H[self.hinge_dof, self.hinge_dof] += cost.reserve*(e != 0.)
+        if cost.knee:
+            e = np.minimum(qt[self.knee_pos], 0.)
+            fr.point += .5*cost.knee*float(e @ e)
+            if with_jac:
+                fr.g[self.knee_dof] += cost.knee*e
+                fr.H[self.knee_dof, self.knee_dof] += cost.knee*(e < 0.)
         w = self.motion_cost.direction
         if w:
             arm = self.data.xpos[self.arm_bodies]
@@ -344,6 +355,11 @@ COSTS["spin"] = replace(COSTS["bounded"], spin=.36)
 COSTS["spin2"] = replace(COSTS["bounded"], spin=1.44)
 COSTS["returns"] = replace(COSTS["bounded"], separate=True)
 COSTS["returns2"] = replace(COSTS["returns"], prominence=30000.)
+COSTS["coupled"] = replace(COSTS["spin2"], reserve=80.)
+COSTS["knees"] = replace(COSTS["coupled"], knee=240.)
+# Control for the exact same hierarchy initialization and 16-step SQP allowance. Use native ROTO
+# weights plus only the direct soft position terms of the combined motion solver.
+COSTS["position"] = MotionCost(Weights(42000., 80000.), horizon_s=0., direction=0., proximity=0.)
 
 
 def ablations(cost):
@@ -395,6 +411,8 @@ def ablations(cost):
         variants.update(separation=replace(cost, separation=0.))
     if cost.spin:
         variants.update(spin=replace(cost, spin=0.))
+    if cost.knee:
+        variants.update(knee=replace(cost, knee=0.))
     return variants
 
 

@@ -11,7 +11,7 @@ from roto.scale.targets import construct
 
 
 @pytest.mark.parametrize("mode", ["motion", "body", "body-no-body", "axis", "prior", "guard", "height", "vertical",
-                                  "rate", "arc", "reserve"])
+                                  "rate", "arc", "reserve", "coupled", "knees"])
 def test_motion_derivative(tmp_path, mode):
     bvh = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
     r = load_robot("unitree_g1")
@@ -27,6 +27,9 @@ def test_motion_derivative(tmp_path, mode):
         q[:, 22] += .25*np.sin(np.arange(len(q)))
     if settings.reserve:
         q[:, 23] = b.hinge_hi[16]-.025
+    if settings.knee:
+        q[:, 10] = -.023
+        q[:, 17] = .18
     seed = q.copy()
     seed[:, 22] += .5
     a = MotionSolver(r, target, settings, human=m, seed=seed)

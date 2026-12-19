@@ -177,7 +177,7 @@ def enrich(row, review, audit, path):
     if "twist" in audit:
         with np.load(path.with_suffix(".npz"), allow_pickle=False) as z:
             row["twist"] = z["twist_path"]
-            row["net"] = z["twist_signed"]
+            row["net"] = np.vstack((np.zeros(2), np.cumsum(z["twist_robot"] - z["twist_human"], axis=0)))
     row.update(evidence=evidence(review, audit), source=review["source_hash"], crossings=audit["crossings"],
                audit_hash=file_hash(path))
     return row

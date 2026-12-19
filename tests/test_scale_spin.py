@@ -101,3 +101,18 @@ def test_signed_excess_checks_all_subintervals_including_reversals():
     b[110:135, 0] = 1.8
     assert signed_migration(a, b, 120.)
     assert not signed_migration(b, np.roll(b, 5, axis=0), 120.)
+
+def test_earlier_opposite_turn_cannot_hide_later_transferred_error():
+    from roto.scale.axial import envelope, signed_migration
+
+    for fps in (30, 60, 120):
+        t = np.arange(1.8*fps+1)/fps
+        def pulse(delay):
+            u = np.clip((t-delay)/.35, 0., 1.)
+            return .96*u**3*(10.-15.*u+6.*u**2)
+        first, second = pulse(.2), pulse(1.05)
+        old = np.stack([-2.*first, np.zeros(len(t))], axis=1)
+        new = np.stack([-2.*second, np.zeros(len(t))], axis=1)
+        assert (envelope(new, fps) <= envelope(old, fps)+1.e-6).all()
+        assert signed_migration(old, new, fps)
+        assert not signed_migration(old, old, fps)

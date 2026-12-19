@@ -50,8 +50,15 @@ def migration(before, after, fps):
 
 
 def signed_migration(before, after, fps):
-    near = maximum_filter1d(before, size=2*round(.075*fps)+1, mode="nearest", axis=0)
-    return bool(np.any((after > 1.5) & (after > near+.25)))
+    """Check the envelope AND aligned finite intervals. A prior deficit may persist in the envelope."""
+    def worse(a, b):
+        near = maximum_filter1d(a, size=2*round(.075*fps)+1, mode="nearest", axis=0)
+        return bool(np.any((b > 1.5) & (b > near+.25)))
+    if before.shape != after.shape or not np.isfinite(before).all() or not np.isfinite(after).all():
+        raise ValueError("unpaired accumulated rotation error")
+    if worse(envelope(before, fps), envelope(after, fps)):
+        return True
+    return any(worse(np.abs(a), np.abs(b)) for (_, a), (_, b) in zip(windows(before, fps), windows(after, fps)))
 
 
 def measure(model, motion, q, actual, rotations):
