@@ -25,6 +25,12 @@ def test_known_fk_and_short_relationship_loss():
         np.testing.assert_allclose(values[name], 0., rtol=0., atol=1.e-8)
     assert len(touch) == 1 and len(values["touch"]) == 23
     assert stage_evidence(r, m, q, goals)["candidates"] == 0
+    own = target.ends.copy()
+    own[:, :2, 2] += .070
+    measured = dict(actual=p[:, ENDS], own=np.linalg.norm(own-p[:, ENDS], axis=2)*1000.)
+    amended, _ = enrich(r, m, ev, goals, report, measured, q, p, rot, "team", own=own)
+    np.testing.assert_allclose(amended["own_relative"][:, :2], 70.)
+    np.testing.assert_allclose(amended["own_relative"][:, 2:], 0., atol=1e-7)
 
 
 def test_paired_effect_does_not_weight_long_clips_or_hide_missing_contacts():

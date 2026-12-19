@@ -118,7 +118,7 @@ def relationships(r, q, ev):
     return np.asarray(losses), rows
 
 
-def enrich(r, m, ev, goals, review, trace, q, p, R, scale):
+def enrich(r, m, ev, goals, review, trace, q, p, R, scale, *, own=None):
     angles = np.rad2deg(angle(goals["rotations"], R))
     smooth = gaussian_filter1d(q[:, 7:], .03*m.source.fps, axis=0, mode="nearest")
     leg = np.concatenate([p[:, 4:6] - p[:, 2:4], p[:, 6:8] - p[:, 4:6]], axis=1)
@@ -139,7 +139,11 @@ def enrich(r, m, ev, goals, review, trace, q, p, R, scale):
             slide.append(10.*s["residual_cm"])
     head = goals["team"]
     raw_rel = p[:, ENDS] - p[:, :1]
-    rel_goal = body[:, KEYS] - body[:, :1]
+    # A shoulder-only ablation keeps the same base but has its own arm targets.
+    ends = body[:, KEYS] if own is None else own
+    rel_goal = ends - body[:, :1]
+    if "own" in trace:
+        np.testing.assert_allclose(distance(p[:, ENDS] - ends), trace["own"], atol=1e-7, rtol=0.)
     arrays = dict(own_base=distance(p[:, 0]-body[:, 0]), team_base=distance(p[:, 0]-head[:, 0]),
                   own_relative=distance(raw_rel-rel_goal), pelvis_deg=angles[:, 0], chest_deg=angles[:, 1],
                   wrist_deg=angles[:, 12:14], ankle_deg=angles[:, 6:8], leg_deg=degrees(leg, src),
@@ -182,6 +186,9 @@ def run(record, args):
         dest = sub / name
         meta, review = load(root / name), load(column / name)
         signature = file_hash(root / file)
+        saved = root / (method + "-stages.npz")
+        if "trace_sha256" in meta and (not saved.is_file() or file_hash(saved) != meta["trace_sha256"]):
+            raise ValueError("missing or changed stage trace")
         if (meta["source_hash"] != spec["human_sha256"] or review["source_hash"] != meta["source_hash"]
                 or signature != meta["output_sha256"] or signature != review["export_sha256"]
                 or file_hash(column / file) != review["trace_sha256"] or meta["input_record"] != record
@@ -195,14 +202,17 @@ def run(record, args):
             continue
         q, _ = read_export(root / file, model, m)
         p, R = body_poses(r, q)
+        own = None
+        if method == "seed-offset":
+            if "trace_sha256" not in meta:
+                raise ValueError("missing ablated reference")
+            with np.load(saved, allow_pickle=False) as state:
+                own = state["own"]
         with np.load(column / file, allow_pickle=False) as z:
-            arrays, touch = enrich(r, m, ev, goals, review, z, q, p, R, scale)
+            arrays, touch = enrich(r, m, ev, goals, review, z, q, p, R, scale, own=own)
         stages = {"export": stage_evidence(r, m, q, goals, (p, R))}
         drift = None
-        saved = root / (method + "-stages.npz")
-        if "trace_sha256" in meta and saved.is_file():
-            if file_hash(saved) != meta["trace_sha256"]:
-                raise ValueError("changed stage trace")
+        if "trace_sha256" in meta:
             with np.load(saved, allow_pickle=False) as z:
                 for key in ("initial", "refined"):
                     stages[key] = stage_evidence(r, m, z[key], goals)
