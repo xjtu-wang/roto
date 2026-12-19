@@ -14,6 +14,7 @@ import numpy as np
 
 from roto.quality.accept import active, compare, windows
 from roto.quality.audit import geometry
+from roto.quality.compensation import motion_evidence, travel
 from roto.quality.constraints import Modules
 from roto.quality.files import dump, export, load
 from roto.quality.library import check_record, checked, lock_policy
@@ -21,46 +22,8 @@ from roto.quality.refine import Refiner
 from roto.quality.repair import local_path
 from roto.quality.report import table
 from roto.quality.source import Motion
-from roto.quality.verify import CHAINS, Verifier, angle
+from roto.quality.verify import Verifier
 from roto.retarget.clip import versions
-
-
-def interval(event, time_s):
-    end = event["peak"]
-    length = event["value"] / event["evidence"]["rate"]
-    t = time_s[end] - length
-    start = int(np.argmin(np.abs(time_s - t)))
-    if start >= end or abs(time_s[start] - t) > 1.e-6:
-        raise ValueError("inconsistent branch interval")
-    return start, end
-
-
-def motion_evidence(v, e):
-    """Report actual per-frame travel inside the interval, including out-and-back motion."""
-    i, j = interval(e, v.t)
-    part = e["part"]
-    _, source = CHAINS[part]
-    points = v.motion.joints[i:j + 1, source]
-    frames = v.motion.frames[i:j + 1, source]
-    dt = np.diff(v.t[i:j + 1])
-    path = np.linalg.norm(np.diff(points, axis=0), axis=2)
-    angular = angle(frames[:-1], frames[1:])
-    return dict(first=i, last=j, part=part, joint=e["evidence"]["joint"],
-                source_tip_travel_m=path[:, -1].sum(), source_max_m_s=(path / dt[:, None]).max(),
-                source_max_rad_s=(angular / dt[:, None]).max(), source_angular_path=angular.sum(0).max(),
-                source_net_m_s=e["evidence"]["human_speed"], source_net_rad_s=e["evidence"]["human_angular_speed"])
-
-
-def travel(v, e, q):
-    """Track the same hinge, plus the worst equal-duration excursion nearby, to catch displaced peaks."""
-    i, j = interval(e, v.t)
-    column = v.g.model.joint(e["evidence"]["joint"]).qposadr[0]
-    x = q[:, column]
-    radius = round(.4 * v.fps)
-    left, right = max(0, i - radius), min(len(x), j + radius + 1)
-    d = np.abs(x[left + j - i:right] - x[left:right - (j - i)])
-    return dict(excursion_rad=abs(x[j] - x[i]), nearby_rad=d.max(), nearby_start=left + int(d.argmax()),
-                rate_rad_s=np.max(np.abs(np.diff(x[i:j + 1])) / np.diff(v.t[i:j + 1])))
 
 
 def diagnose(job):

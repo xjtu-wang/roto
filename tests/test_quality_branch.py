@@ -6,8 +6,11 @@ import pytest
 
 import conftest
 from roto import Solver, SqpConfig, kin, load_robot, problem_from_source
+from roto.quality.compensation import ArmTasks, arm_metrics, cautions, interval, slow_arm
+from roto.quality.constraints import Modules
 from roto.quality.files import export
 from roto.quality.library import check_history
+from roto.quality.refine import Refiner
 from roto.quality.repair import run_arm
 from roto.quality.replay import Geometry
 from roto.quality.selection import Bank, choose
@@ -111,3 +114,41 @@ def test_local_path_repair_replays_complete_clip(shoulder, tmp_path):
     assert "reseed_1" in result["attempts"][0]["local_dp"]["labels"]
     final = v.check(folder / "best.npz")
     assert final["status"] == "pass" and not final["events"]
+
+
+def test_reject_out_and_back_and_displaced_excursion(shoulder, tmp_path):
+    geo, motion, q = shoulder
+    motion = replace(motion, joints=motion.joints.copy())
+    v = Verifier(geo.robot, motion, geometry=geo)
+    path = tmp_path / "test.npz"
+    export(path, excursion(q, 13), motion, geo.robot, {})
+    original = v.check(path)
+    event = next(e for e in original["events"] if e["kind"] == "branch")
+    i, j = interval(event, motion.time)
+    assert j - i > 1 and slow_arm(v, event)
+    motion.joints[i + 1, 20, 0] += .2
+    assert not slow_arm(v, event)
+    old = arm_metrics(v, event, 4, 33)
+    assert old["window_rad"] == pytest.approx(2.1)
+    assert cautions(old, dict(old, excursion_rad=.1)) == ["insufficient_change:window_rad"]
+    assert not cautions(old, dict(old, excursion_rad=.1, window_rad=.2))
+
+
+def test_velocity_control_matches_local_quadratic_gradient(shoulder, tmp_path):
+    geo, motion, q = shoulder
+    v = Verifier(geo.robot, motion, geometry=geo)
+    path = tmp_path / "injected.npz"
+    export(path, excursion(q, 13), motion, geo.robot, {})
+    original = v.check(path)
+    r = Refiner(v, original, 10, 25, Modules(geometry=True))
+    tasks = ArmTasks(r, original, "left_arm", 12.)
+    _, rows = tasks.eval(r.reference, True)
+    m, target, weight = rows.build()
+    d = np.zeros((r.sv.T, r.sv.nv))
+    d[7, 21] = 1.
+    for sign in (-1, 1):
+        y = kin.integrate(r.sv.model, r.reference, d, sign * 1.e-6)
+        loss, _ = tasks.eval(y, False)
+        if sign < 0:
+            low = loss
+    assert (loss - low) / 2.e-6 == pytest.approx(-(m @ d.ravel()) @ (target * weight), abs=1.e-6)
