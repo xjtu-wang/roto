@@ -111,8 +111,10 @@ def test_actual_retry_including_rejected_candidates_and_non_dense_pending(tmp_pa
 
 @pytest.mark.parametrize("relative", ["manifest.json", "private_recording.bvh", "run/clip/human.npz",
                                       "run/clip/targets.npz", "run/clip/team/selected.npz",
-                                      "run/clip/team/checked/selected.npz", "run/clip/r3/review/bounded-lm.npz",
-                                      "run/clip/team/dense/selected.npz", "run/clip/native/bounded-lm-stages.npz"])
+                                      "run/clip/team/checked/selected.npz",
+                                      f"run/clip/r3/review/{pipeline.PRIMARY}.npz",
+                                      "run/clip/team/dense/selected.npz",
+                                      f"run/clip/native/{pipeline.PRIMARY}-stages.npz"])
 def test_tampered_file_never_publishes_a_partial_bundle(study, tmp_path, relative):
     copy = shutil.copytree(study.parent, tmp_path/"copy")
     with (copy/relative).open("ab") as f:
@@ -125,9 +127,9 @@ def test_tampered_file_never_publishes_a_partial_bundle(study, tmp_path, relativ
 @pytest.mark.parametrize("file,key", [
     ("settings", "policy"), ("settings", "cost"), ("settings", "ids"), ("clip/input", "input_record"),
     ("clip/team/selected", "audits"), ("clip/team/selected", "history"), ("clip/team/selected", "trigger"),
-    ("clip/team/selected", "selected"), ("clip/native/dense/bounded-lm", "method"),
+    ("clip/team/selected", "selected"), (f"clip/native/dense/{pipeline.PRIMARY}", "method"),
     ("clip/team/dense/selected", "issues"), ("clip/team/review/selected", "source_hash"),
-    ("clip/team/checked/selected", "version"), ("clip/team/bounded-lm", "initial_sha256")])
+    ("clip/team/checked/selected", "version"), (f"clip/team/{pipeline.PRIMARY}", "initial_sha256")])
 def test_conflicting_metadata_never_publishes(study, tmp_path, file, key):
     run = shutil.copytree(study.parent, tmp_path/"copy")/"run"
     path = run/(file+".json")

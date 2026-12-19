@@ -10,10 +10,12 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from roto import load_robot
+from roto import kin, load_robot
 from roto.quality.files import export
+from roto.scale import axial
 from roto.scale.controls import elbow_orbit
 from roto.scale.counterfactual import known
+from roto.scale.local import body_poses
 from roto.scale.overlap import project
 
 Image = pytest.importorskip("PIL.Image", reason="replays need the quality dependency group")
@@ -71,7 +73,12 @@ def test_same_measurement_on_human_and_both_g1_poses(scene):
         y = trace["values"]
         assert y.shape == (3, 9)
         assert trace["unit"] in ("mm", "deg")
-        np.testing.assert_allclose(y[0], y[2], atol=1.e-7, err_msg=name)
+        if name.endswith("_knee"):
+            # G1's neutral landmarks are not collinear. Only its actual hinge has a neutral zero.
+            np.testing.assert_allclose(y[0], 9.156036, atol=.001)
+            np.testing.assert_allclose(y[2], 0.)
+        else:
+            np.testing.assert_allclose(y[0], y[2], atol=1.e-7, err_msg=name)
         if name == "overlap":
             np.testing.assert_allclose(y[0], project(m.joints, human=True)[:, 2], atol=1.e-8)
             assert y[0].min() > 5. and y[1, -1] < 0.
@@ -80,6 +87,64 @@ def test_same_measurement_on_human_and_both_g1_poses(scene):
             assert y[1, -1] > .01
     with pytest.raises(ValueError, match="metric"):
         entry.signal(m, robot, [b, q], "not_a_measure", 2)
+
+
+@pytest.mark.parametrize("side,f", [("left", 0), ("right", 1)])
+def test_twist_keeps_sign_and_uses_only_the_chosen_side_and_window(scene, side, f):
+    robot, m, _, q = scene
+    # Turn about the humerus despite a turning chest. The net turn crosses 360 degrees and reverses.
+    angle = np.deg2rad([0., 20., 40., 170., 310., 440., 305., 165., 25.])
+    axis = m.joints[:, 18+f]-m.joints[:, 16+f]
+    rotation = Rotation.from_rotvec(angle[:, None]*axis/np.linalg.norm(axis, axis=1, keepdims=True)).as_matrix()
+    frames = m.frames.copy()
+    frames[:, 16+f] = rotation @ frames[:, 16+f]
+    xyz = m.joints.copy()
+    xyz[0, 18+f] = xyz[0, 16+f]
+    xyz[:, 19-f] = xyz[:, 17-f]  # the unobserved arm is degenerate
+    altered = replace(m, joints=xyz, frames=frames)
+    result = entry.signal(altered, robot, [q, q], side+"_twist", 2, 7)
+    assert result["unit"] == "deg"
+    values = result["values"]
+    np.testing.assert_allclose(values[0, 2:8], np.rad2deg(angle[2:8]-angle[2]), atol=1.e-8)
+    np.testing.assert_allclose(values[1:, 2:8], 0., atol=1.e-8)
+    assert np.isnan(values[:, [0, 1, 8]]).all()
+    with pytest.raises(ValueError, match="unobservable"):
+        entry.signal(altered, robot, [q, q], side+"_twist", 0, 7)
+    one = entry.signal(m, robot, [q, q], side+"_twist", 4, 4)
+    np.testing.assert_array_equal(one["values"][:, 4], 0.)
+
+
+@pytest.mark.parametrize("side,f", [("left", 0), ("right", 1)])
+def test_g1_twist_matches_yaw_link_diagnostic_not_shoulder_roll(scene, side, f):
+    robot, m, _, q = scene
+    model = kin.load_model(robot.model_path)
+    pose = q.copy()
+    pose[:, 24+7*f] += np.linspace(-.25, .35, len(q))
+    _, trace = axial.measure(model, m, pose, *body_poses(robot, pose))
+    result = entry.signal(m, robot, [pose, q], side+"_twist", 3)
+    expected = np.rad2deg(np.cumsum(trace["twist_robot"][3:, f]))
+    assert abs(expected[-1]) > 10.
+    np.testing.assert_allclose(result["values"][1, 4:], expected, atol=1.e-8)
+    np.testing.assert_allclose(result["values"][[0, 2], 3:], 0., atol=1.e-8)
+
+
+@pytest.mark.parametrize("side,f", [("left", 0), ("right", 1)])
+def test_knee_keeps_negative_hinge_across_neutral_and_human_bend(scene, side, f):
+    robot, m, _, q = scene
+    pose = q.copy()
+    pose[:, 10+6*f] = np.linspace(-.07, .64, len(q))
+    phi = np.linspace(0., 2.2, len(q))
+    xyz = m.joints.copy()
+    xyz[:, 1+f] = [0., 0., .7]
+    xyz[:, 4+f] = [0., 0., .3]
+    xyz[:, 7+f] = xyz[:, 4+f]-.3*np.column_stack((np.sin(phi), np.zeros_like(phi), np.cos(phi)))
+    trace = entry.signal(replace(m, joints=xyz), robot, [q, pose], side+"_knee", 0)
+    assert trace["unit"] == "deg" and trace["titles"][0].endswith("GEOMETRY")
+    assert all(label.endswith("HINGE") for label in trace["titles"][1:])
+    np.testing.assert_allclose(trace["values"][0], np.rad2deg(phi), atol=1.e-9)
+    np.testing.assert_allclose(trace["values"][1], 0.)
+    np.testing.assert_allclose(trace["values"][2], np.rad2deg(pose[:, 10+6*f]))
+    assert trace["values"][2, 0] < 0.
 
 
 @pytest.mark.parametrize("side,offset", [("left", 0), ("right", 1)])
@@ -152,13 +217,16 @@ def test_reject_misaligned_exports_before_rendering(tmp_path, scene):
 @pytest.mark.skipif(os.environ.get("MUJOCO_GL") not in ("egl", "osmesa")
                     or not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
                     reason="set MUJOCO_GL=egl or osmesa with ffmpeg and ffprobe for a headless encoding test")
-@pytest.mark.parametrize("metric", ["overlap", "left_swivel"])
+@pytest.mark.parametrize("metric", ["overlap", "left_swivel", "right_twist", "left_knee"])
 def test_headless_encode_decode_at_both_speeds(tmp_path, scene, metric):
     robot, m, b, q = scene
     if metric == "left_swivel":
         x = m.joints.copy()
         x[3:6, 18] = .5*(x[3:6, 16]+x[3:6, 20])
         m = replace(m, joints=x)
+    elif metric == "left_knee":
+        b = b.copy()
+        b[:, 10] = np.linspace(.08, -.06, len(b))
     m.save(tmp_path/"human.npz")
     export(tmp_path/"a.npz", b, m, robot, {})
     export(tmp_path/"b.npz", q, m, robot, {})
@@ -186,6 +254,15 @@ def test_headless_encode_decode_at_both_speeds(tmp_path, scene, metric):
             assert np.isnan(trace["values"][:, 3:6]).all()
             np.testing.assert_array_equal(trace["valid"], np.isfinite(trace["values"]))
             assert np.all(~trace["strict"] | trace["valid"])
+        elif metric == "right_twist":
+            assert str(trace["unit"]) == "deg"
+            np.testing.assert_array_equal(trace["values"][:, 0], 0.)
+            assert abs(trace["values"][1, -1]) > .1
+        elif metric == "left_knee":
+            assert trace["titles"].tolist() == ["LEFT KNEE GEOMETRY", "LEFT KNEE HINGE", "LEFT KNEE HINGE"]
+            np.testing.assert_allclose(trace["values"][1], np.rad2deg(b[:, 10]), atol=1.e-6)
+            np.testing.assert_allclose(trace["values"][2], 0.)
+            assert trace["values"][1, -1] < -3.
     files = [tmp_path/job[k] for k in ("human", "first", "second", "out")]
     assert entry.render(*files, labels=job["labels"], size=job["size"], metric=metric) == key
     with pytest.raises(FileExistsError):

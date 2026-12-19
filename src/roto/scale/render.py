@@ -16,6 +16,9 @@ direction relative to the initial human upper arm in chest coordinates. The _upp
 compare each world direction to the simultaneous human pose. _upper_arc shows local rotational travel.
 left_swivel and right_swivel measure elbow direction error after shoulder-wrist axis alignment.
 Gaps mark unobservable samples. metric.npz includes both valid and strict visibility masks for these.
+left_twist and right_twist accumulate signed chest-relative arm rotation in degrees from the window start.
+left_knee and right_knee compare human hip-knee-ankle bend with the signed G1 hinge in degrees.
+G1's landmark angle is nonzero at neutral, so only the hinge reliably shows negative joint angles.
 """
 import argparse
 import json
@@ -34,6 +37,8 @@ from ..quality.render import NAVY, VIEWS, Panels
 from ..quality.replay import read_export, sole_samples, source_soles
 from ..quality.source import Motion, file_hash
 from ..retarget.clip import write_npz
+from . import axial
+from .linkcheck import yaw_frames
 from .local import body_poses, robot_chain, source_chain
 from .overlap import project
 from .swivel import trace as swivel_trace
@@ -44,8 +49,8 @@ OUTPUT_FPS = 30
 STRIDES = {"normal": 4, "quarter": 1}
 CROSS = {"overlap": (2, "CROSSING MARGIN"), "cross_depth": (1, "L-R DEPTH"), "cross_gap": (0, "PROJECTED GAP")}
 SIDES = ("left", "right")
-METRICS = (*CROSS, "wrists", *(f"{s}_{k}" for s in SIDES for k in
-                              ("upper", "upper_error", "upper_arc", "reach", "hand", "bend", "foot", "swivel")))
+LIMB = ("upper", "upper_error", "upper_arc", "reach", "hand", "bend", "foot", "swivel", "twist", "knee")
+METRICS = (*CROSS, "wrists", *(f"{s}_{k}" for s in SIDES for k in LIMB))
 
 
 def samples(n, start, stop, speed="both"):
@@ -73,10 +78,52 @@ def _swivel(human, points, side):
                 strict=np.stack([r["strict"] for r in rows]))
 
 
-def signal(human, robot, poses, metric, start):
-    """All three curves use the same body landmarks, units, physical clock and vertical scale."""
+def _twist(human, robot, poses, fk, side, start, stop):
+    # Use the shoulder yaw frame, after the last shoulder hinge, but keep the roll-to-elbow
+    # direction used by axial.measure. A singularity on another limb or outside the window is irrelevant.
+    w = slice(start, stop+1)
+    f = SIDES.index(side)
+    model = kin.load_model(robot.model_path)
+    p, r = human.joints[w], human.frames[w]
+    src = axial.trace(r[:, 16+f:17+f], p[:, 18+f:19+f]-p[:, 16+f:17+f], r[:, 9])
+    delta = [src[:, 0]]
+    for q, (points, rot) in zip(poses, fk):
+        yaw = yaw_frames(model, q[w], rot[w])
+        segment = points[w, 10+f:11+f]-points[w, 8+f:9+f]
+        delta.append(axial.trace(yaw[:, 8+f:9+f], segment, rot[w, 1])[:, 0])
+    values = np.full((3, len(human.time)), np.nan)
+    values[:, start] = 0.
+    values[:, start+1:stop+1] = np.rad2deg(np.cumsum(delta, axis=1))
+    values[np.abs(values) < 1.e-10] = 0.  # suppress roundoff from a pure whole-body turn
+    return values
+
+
+def _knee(human, robot, poses, side, start, stop):
+    f = SIDES.index(side)
+    x = human.joints
+    thigh, shin = x[:, 4+f]-x[:, 1+f], x[:, 7+f]-x[:, 4+f]
+    if np.min(np.linalg.norm([thigh[start:stop+1], shin[start:stop+1]], axis=2)) < 1.e-9:
+        raise ValueError("unobservable human knee angle")
+    model = kin.load_model(robot.model_path)
+    hinge = int(model.joint(side+"_knee_joint").qposadr[0])
+    return np.stack([_angle(thigh, shin), *(np.rad2deg(q[:, hinge]) for q in poses)])
+
+
+def signal(human, robot, poses, metric, start, stop=None):
+    """All three curves use the same units, physical clock and vertical scale."""
     if metric not in METRICS or len(poses) != 2:
         raise ValueError("expected a supported metric and two robot trajectories")
+    stop = len(human.time)-1 if stop is None else stop
+    if not 0 <= start <= stop < len(human.time):
+        raise ValueError("invalid metric window")
+    if metric.endswith("_knee"):
+        side = metric.split("_")[0]
+        title = side.upper()+" KNEE"
+        values = _knee(human, robot, poses, side, start, stop)
+        if values.shape != (3, len(human.time)) or not np.isfinite(values).all():
+            raise ValueError("invalid knee angles")
+        return dict(title=title, unit="deg", values=values,
+                    titles=[title+" GEOMETRY", title+" HINGE", title+" HINGE"])
     fk = [body_poses(robot, q) for q in poses]
     points = [human.joints[:, JOINT_IDS], *(p for p, _ in fk)]
     unit_name = "mm"
@@ -105,6 +152,9 @@ def signal(human, robot, poses, metric, start):
             title, values = label+"SOLE HEIGHT", 1000.*np.stack(feet)[..., 2].min(2)
         elif kind == "bend":
             title, unit_name, values = label+"ELBOW BEND", "deg", _angle(a, b)
+        elif kind == "twist":
+            title, unit_name = label+"ARM TWIST", "deg"
+            values = _twist(human, robot, poses, fk, side, start, stop)
         elif kind == "upper_arc":
             part = side+"_arm"
             chains = [source_chain(human, part), *(robot_chain(p, rot, part) for p, rot in fk)]
@@ -118,7 +168,7 @@ def signal(human, robot, poses, metric, start):
             axes = np.stack([chest_axes(p[:, 8:10], p[:, 2:4].mean(1)) for p in points])
             local = unit(np.einsum("sti,stij->stj", a, axes))
             title, unit_name, values = label+f"ARM VS HUMAN F{start}", "deg", _angle(local, local[0, start])
-    if values.shape != (3, len(human.time)) or not np.isfinite(values).all():
+    if values.shape != (3, len(human.time)) or not np.isfinite(values[:, start:stop+1]).all():
         raise ValueError("invalid metric values")
     return dict(title=title, unit=unit_name, values=values)
 
@@ -148,7 +198,13 @@ class _Panels(Panels):
         if "valid" in self.signal:
             self._swivel_chart(draw, i, t)
             return
-        super().chart(draw, i, t)
+        signal = self.signal
+        if "titles" in signal:
+            self.signal = dict(signal, title=signal["titles"][i])
+        try:
+            super().chart(draw, i, t)
+        finally:
+            self.signal = signal
         lo, hi = self.limits
         if lo < 0. < hi:
             # Distinguish a sign reversal from movement that stays on one side of zero.
@@ -261,7 +317,7 @@ def render(human, first, second, out, *, start=0, stop=None, view="front", label
         robot = load_robot("unitree_g1")
         model = kin.load_model(robot.model_path)
         poses = [read_export(path, model, motion)[0] for path in inputs[1:]]
-        trace = signal(motion, robot, poses, metric, start)
+        trace = signal(motion, robot, poses, metric, start, stop)
     with TemporaryDirectory(dir=out) as work:
         folder = Path(work)
         panels = _Panels(motion, inputs[1:], start, stop+1, size, labels, trace)
@@ -275,6 +331,7 @@ def render(human, first, second, out, *, start=0, stop=None, view="front", label
             write_npz(folder/"metric.npz", frames=frames, source_frame=motion.source_frame[frames],
                       time=motion.time[frames], values=trace["values"][:, frames], unit=trace["unit"],
                       title=trace["title"], labels=np.array(["HUMAN", *labels]),
+                      **({"titles": np.asarray(trace["titles"])} if "titles" in trace else {}),
                       **{k: trace[k][:, frames] for k in ("valid", "strict") if k in trace})
         files = {p.name: file_hash(p) for p in folder.iterdir()}
         result = dict(config=config, input_fps=SOURCE_FPS, output_fps=OUTPUT_FPS, frames=indices,
