@@ -58,6 +58,8 @@ def test_paired_effect_does_not_weight_long_clips_or_hide_missing_contacts():
 
 
 def test_phase_measurements_do_not_reward_raising_a_correct_peak():
+    import pytest
+
     from roto.quality.replay import sole_samples
     from roto.scale.audit import phase_rows
 
@@ -74,11 +76,47 @@ def test_phase_measurements_do_not_reward_raising_a_correct_peak():
     review = dict(peaks=[dict(kind="left_hand", start=0, frame=60, stop=120, delay_ms=0., ratio=1.)])
     row, = phase_rows(r, ev, goals, review, p, feet)
     assert row["unit"] == "mm" and row["curve_rmse"] < 1.e-8
+    # Changing the mapped wrist excursion leaves the measured source and export untouched.
+    goals["r3"] = target.xyz.copy()
+    goals["r3"][:, 20, 2] = .5*(target.xyz[:, 16, 2] + target.xyz[:, 20, 2])
+    half, = phase_rows(r, ev, goals, review, p, feet, "r3")
+    assert half["target_amplitude"] == row["target_amplitude"]
+    assert half["actual_over_mapped"] == pytest.approx(2.)
+    assert half["mapped_over_source"] == pytest.approx(.5)
+    goals["r3"][:, 20, 2] = target.xyz[:, 16, 2]
+    flat, = phase_rows(r, ev, goals, review, p, feet, "r3")
+    assert flat["actual_over_mapped"] is None
+    offset = target.xyz[:, [20, 21, 7, 8]].copy()
+    offset[:, :2, 2] += np.sin(np.arange(len(q))*.03)[:, None]
+    shifted, = phase_rows(r, ev, goals, review, p, feet, "team", offset)
+    assert shifted["actual_over_mapped"] == pytest.approx(1.)
+    # The verifier's support cloud and the anatomical ankle frame can have different offsets.
+    # A native signal compared to itself must still have exactly the same prominence.
+    goals["native"] = ev.motion.joints
+    ev.soles[:, 0, :, 2] += .20*np.sin(np.arange(len(q))*np.pi/120.)[:, None]**2
+    ev.curves["left_lift"] = ev.soles[:, 0, :, 2].min(1)
+    lifts = dict(peaks=[dict(review["peaks"][0], kind="left_lift")])
+    native, = phase_rows(r, ev, goals, lifts, p, ev.soles, "native")
+    assert native["mapped_over_source"] == pytest.approx(1.)
+    assert native["actual_over_mapped"] == pytest.approx(1.)
     p[:, 12, 2] += .04
     row, = phase_rows(r, ev, goals, review, p, feet)
     assert abs(row["target_amplitude"]-row["actual_amplitude"]) < 1.e-8
     for side in ("high_error", "left_error", "right_error", "curve_rmse"):
         np.testing.assert_allclose(row[side], 40.)
+
+
+def test_mapped_event_uses_the_same_search_radius_and_baseline():
+    from roto.scale.audit import mapped_peak
+    event = dict(kind="right_hand_speed", start=0, frame=2, stop=6)
+    src = np.array([0., 2., 3., 2., 1., 1., 0.])
+    goal = np.array([1., 2., 2., 4., 1., 9., 2.])
+    assert mapped_peak(event, src, goal, 1) == (3., 3)
+    assert mapped_peak(event, src, goal, 3) == (7., 5)
+    event.update(kind="turn", frame=6)
+    assert mapped_peak(event, -np.arange(7.), -goal, 2) == (1., 6)
+    assert mapped_peak(event, -np.arange(7.), goal, 2) == (-1., 6)
+
 
 def test_swivel_comparison_uses_identical_observable_frames():
     from roto.scale.tables import paired_swivel

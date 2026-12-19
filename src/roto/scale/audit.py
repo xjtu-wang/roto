@@ -64,22 +64,45 @@ def knee_residuals(p, body, team):
                 relative_knee=distance(error-(p[:, :1]-team[:, :1])))
 
 
-def phase_rows(robot, ev, goals, review, poses, soles):
-    """Evaluate both flanks in addition to prominence, always against the same team-scale target."""
+def mapped_peak(e, source, mapped, radius):
+    """Evaluate the mapped signal in a fixed source event, without detecting a new set of peaks."""
+    a, f, b = (e[key] for key in ("start", "frame", "stop"))
+    if e["kind"] == "turn":
+        sign = np.sign(source[b]-source[0])
+        return sign*(mapped[b]-mapped[0]), f
+    start, stop = max(a, f-radius), min(b, f+radius)
+    k = int(start+np.argmax(mapped[start:stop+1]))
+    baseline = max(mapped[a:k+1].min(), mapped[k:b+1].min())
+    return max(0., mapped[k]-baseline), k
+
+
+def phase_rows(robot, ev, goals, review, poses, soles, scale="team", own=None):
+    """Keep the common reference for flank errors and separate mapping from solver losses at source peaks."""
     motion = ev.motion
     x = goals["team"]
-    feet = x[:, 7:9, None] + np.einsum("tfij,fkj->tfki", goals["rotations"][:, 6:8], sole_samples(robot))
+    offsets = np.einsum("tfij,fkj->tfki", goals["rotations"][:, 6:8], sole_samples(robot))
+    feet = x[:, 7:9, None] + offsets
     target = phase_curves(feet, x[:, 1:3].mean(1), x[:, 16:18], x[:, 20:22], motion.time)
     actual = phase_curves(soles, poses[:, 2:4].mean(1), poses[:, 8:10], poses[:, 12:14], motion.time)
+    z = goals[scale]
+    if own is not None:
+        # The seed-offset control translates each whole arm by its archived wrist offset.
+        z = z.copy()
+        z[:, 16:22] += np.tile(own[:, :2] - z[:, 20:22], (1, 3, 1))
+        z[:, 7:9] = own[:, 2:]
+    # Reproduce the independent verifier's sole fit by translating its original slots, as in slidecheck.
+    mapped_feet = ev.soles+(z[:, 7:9]-motion.joints[:, 7:9])[:, :, None]
+    mapped = phase_curves(mapped_feet, z[:, 1:3].mean(1), z[:, 16:18], z[:, 20:22], motion.time)
     fps = motion.source.fps
-    curves = {k: smooth(np.stack([ev.curves[k], target[k], actual[k]], axis=1), fps) for k in target}
+    radius = max(1, round(fps*ev.cfg.peak_s))
+    curves = {k: smooth(np.stack([ev.curves[k], target[k], actual[k], mapped[k]], axis=1), fps) for k in target}
     rows = []
     for e in review["peaks"]:
         k = e["kind"]
         a, f, b = (e[key] for key in ("start", "frame", "stop"))
         is_turn = k == "turn"
-        scale = 180./np.pi if is_turn else 1. if k.endswith("speed") else 1000.
-        y = curves[k]*scale
+        units = 180./np.pi if is_turn else 1. if k.endswith("speed") else 1000.
+        y = curves[k]*units
         if is_turn:
             y -= y[0].copy()
         t = y[a:b+1]
@@ -87,9 +110,18 @@ def phase_rows(robot, ev, goals, review, poses, soles):
                    delay_ms=e["delay_ms"], retention=e["ratio"], high_error=y[f, 2]-y[f, 1],
                    left_error=y[a, 2]-y[a, 1], right_error=y[b, 2]-y[b, 1],
                    curve_rmse=np.sqrt(np.mean((t[:, 2]-t[:, 1])**2)))
-        for i, key in enumerate(("source", "target", "actual")):
+        for i, key in enumerate(("source", "target", "actual", "mapped")):
             row.update({key+"_top": y[f, i], key+"_left": y[a, i], key+"_right": y[b, i],
                         key+"_amplitude": y[f, i] if is_turn else y[f, i]-max(y[a, i], y[b, i])})
+        # The measured prominence can move relative to the three samples used above.
+        value, j = mapped_peak(e, y[:, 0], y[:, 3], radius)
+        source = e["value"]*units if "value" in e else mapped_peak(e, y[:, 0], y[:, 0], 0)[0]
+        observed = e["robot"]*units if "robot" in e else mapped_peak(e, y[:, 0], y[:, 2], radius)[0]
+        minimum = .05 if k.endswith("speed") else 5.  # m/s, mm, or degrees
+        row.update(source_prominence=source, mapped_prominence=value, actual_prominence=observed,
+                   mapped_frame=j, mapped_delay_ms=1000.*(motion.time[j]-motion.time[f]),
+                   mapped_over_source=value/source if source > minimum else None,
+                   actual_over_mapped=observed/value if value > minimum else None)
         rows.append(row)
     return rows
 
@@ -284,7 +316,7 @@ def run(record, args):
                 own = state["own"]
         with np.load(column / file, allow_pickle=False) as z:
             arrays, touch = enrich(r, m, ev, goals, review, z, q, p, R, scale, own=own)
-            phases = phase_rows(r, ev, goals, review, p, z["sole"])
+            phases = phase_rows(r, ev, goals, review, p, z["sole"], scale, own)
         stages = {"export": stage_evidence(r, m, q, goals, (p, R))}
         drift = None
         if "trace_sha256" in meta:
