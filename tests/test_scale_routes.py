@@ -87,3 +87,49 @@ def test_positive_clearance_can_reverse_an_exact_fk_ranking():
     for whole in (False, True):
         np.testing.assert_array_equal(choose(costs, 2, whole).pick, 1)
         np.testing.assert_array_equal(choose(small, 2, whole).pick, 0)
+
+def test_refinement_preserves_the_same_pose_bank_and_start(tmp_path):
+    import json
+    from argparse import Namespace
+
+    import pytest
+
+    import conftest
+    from roto.quality.files import load
+    from roto.quality.source import file_hash
+    from roto.scale import reference, routes, study
+
+    src = conftest.write_fixture_bvh(tmp_path/"tiny.bvh")
+    lines = src.read_text().splitlines()
+    head = lines.index("Frames: 160")
+    src.write_text("\n".join(lines[:head]+["Frames: 20"]+lines[head+1:head+22])+"\n")
+    rec = dict(id="tiny", dataset="boneseed", path=src.name, sha256=file_hash(src), scene="flat",
+               split="dev", group="ordinary", action="test")
+    manifest = tmp_path/"manifest.json"
+    manifest.write_text(json.dumps([rec]))
+    args = Namespace(out=tmp_path/"out", manifest=manifest, rig=conftest.RIG, smplx=None, fps=120.,
+                     protocol=dict(fps=120.), version=dict(git_commit="test"), narrow=False, profile=None)
+    study.task(rec, "common", "input", args)
+    for scale in ("team", "r3", "native"):
+        study.task(rec, scale, "warm", args)
+    reference.run(rec, args, "team")
+    routes.make(rec, args)
+    root = args.out/"tiny"/"team"
+    original = file_hash(root/"bank.npz")
+    for mode in ("full-whole", "full-dp"):
+        paths = []
+        for profile in (None, "feet"):
+            args.profile = profile
+            method = routes.solve(rec, mode, args)["method"]
+            assert routes.solve(rec, mode, args)["reused"]
+            meta = load(root/(method+".json"))
+            assert meta["bank_sha256"] == original
+            assert meta["max_iter"] == (16 if profile else 30)
+            assert meta["solver"]["iterations"] <= meta["max_iter"]
+            with np.load(root/(method+"-stages.npz")) as z:
+                paths.append((z["initial"], z["chosen"]))
+        for a, b in zip(*paths):
+            np.testing.assert_array_equal(a, b)
+        (root/(method+"-stages.npz")).write_bytes(b"damaged")
+        with pytest.raises(FileExistsError):
+            routes.solve(rec, mode, args)

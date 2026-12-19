@@ -16,6 +16,7 @@ from ..retarget.clip import versions, write_npz
 from ..retarget.config import HARD_TOL
 from .guard import LIMBS
 from .local import source_chain
+from .motion import COSTS, MotionSolver
 from .seed import feasible, load_path
 from .soft import SoftSolver
 from .study import PRESETS, execute, input_motion, parser, records, robot
@@ -230,17 +231,24 @@ def solve(record, mode, args):
             or meta["input_record"] != record or meta["weights"] != key["weights"]):
         raise ValueError("candidate bank mismatch")
     label = ("rescore-" if args.narrow else "bank-") + mode
+    profile = getattr(args, "profile", None)
+    if profile:
+        label += "-" + profile
+        key.update(profile=profile, config=asdict(COSTS[profile]))
     file, dest = folder / (label + ".npz"), folder / (label + ".json")
     bank, search = mode.split("-")
     count = BANKS[bank]
-    key.update(bank_sha256=meta["sha256"], method=label, max_iter=30, candidates=meta["names"][:count])
+    key.update(bank_sha256=meta["sha256"], method=label, max_iter=16 if profile else 30,
+               candidates=meta["names"][:count])
     if dest.exists():
         old = load(dest)
-        if any(old.get(k) != v for k, v in key.items()) or file_hash(file) != old["output_sha256"]:
+        if (any(old.get(k) != v for k, v in key.items()) or file_hash(file) != old["output_sha256"]
+                or file_hash(folder/(label+"-stages.npz")) != old["trace_sha256"]):
             raise FileExistsError("different route")
         return dict(clip=record["id"], method=label, reused=True)
     m, r = input_motion(root), robot()
-    sv = SoftSolver(r, construct(m, r)["team"], PRESETS["firm"], max_iter=30)
+    plan = construct(m, r)["team"]
+    sv = SoftSolver(r, plan, PRESETS["firm"], max_iter=30)
     with np.load(archive, allow_pickle=False) as z:
         nodes, q = z["nodes"], z["q"]
         costs = Costs(z["node"], z["edge"], z["triple"])
@@ -263,7 +271,10 @@ def solve(record, mode, args):
     q0 = feasible(sv, interp)
     selection_s = perf_counter() - tic
     tic = perf_counter()
-    result, solver = sv.refine(q0)
+    # Do not change the bank, edge costs or feasibility projection when testing a later refinement.
+    # In particular, start from q0 directly without an intermediate 30-step fit.
+    refine = MotionSolver(r, plan, COSTS[profile], human=m, seed=q0, max_iter=16) if profile else sv
+    result, solver = refine.refine(q0)
     solve_s = perf_counter() - tic
     trace = folder / (label + "-stages.npz")
     write_npz(trace, nodes=nodes, chosen=route.pick, initial=q0, refined=result)
@@ -285,6 +296,7 @@ def main():
     p = parser()
     p.add_argument("--stages", nargs="+", choices=("make", *MODES), default=["make", *MODES])
     p.add_argument("--narrow", action="store_true", help="cap only the bank scoring margin at 2 mm")
+    p.add_argument("--profile", choices=COSTS, help="use a motion profile for the final 16-step refinement")
     args = p.parse_args()
     args.version = versions(robot())
     if args.version["git_dirty"] or len(set(args.stages)) != len(args.stages):
