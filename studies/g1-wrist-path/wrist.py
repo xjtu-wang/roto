@@ -70,12 +70,14 @@ class HandRate:
 
 
 class WristSolver(MotionSolver):
-    def __init__(self, robot, mapping, cost, *, human, seed, max_iter=16, weight=.35, tracking=True):
+    def __init__(self, robot, mapping, cost, *, human, seed, max_iter=16, weight=.35, tracking=True, sigma_s=.018):
         if not np.isfinite(weight) or weight < 0:
             raise ValueError("invalid rate precision")
+        if not np.isfinite(sigma_s) or sigma_s <= 0:
+            raise ValueError("expected positive smoothing time")
         super().__init__(robot, mapping, cost, human=human, seed=seed, max_iter=max_iter)
         self.hand_precision = weight
-        self.rate = (HandRate(mapping, self.body_ids[1], self.end_bodies[:2], self.nv, self.fps, tracking)
+        self.rate = (HandRate(mapping, self.body_ids[1], self.end_bodies[:2], self.nv, self.fps, tracking, sigma_s)
                      if weight and self.T > 1 else None)
 
     def frame(self, t, qt, with_jac, coll_cutoff=collision.DISTMAX):

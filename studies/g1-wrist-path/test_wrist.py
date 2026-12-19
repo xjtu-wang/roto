@@ -114,3 +114,27 @@ def test_off_means_identity():
             np.testing.assert_array_equal(getattr(orig, name), getattr(current, name))
     with pytest.raises(ValueError):
         solver(m, q, -2.)
+
+@pytest.mark.parametrize("sigma", [0., -1., np.inf, np.nan])
+def test_sigma_validation(sigma):
+    q, _ = path(20, 120)
+    m = known(robot(), q)
+    with pytest.raises(ValueError):
+        WristSolver(robot(), m, COSTS["glide"], human=m.motion, seed=q, sigma_s=sigma)
+
+
+def test_longer_smoother_only_affects_target():
+    q, t = path(120, 120)
+    q[:, 27] += t + .12*np.sin(t*16*np.pi)
+    m = known(robot(), q)
+    a = solver(m, q)
+    b = WristSolver(robot(), m, COSTS["glide"], human=m.motion, seed=q, sigma_s=.040)
+    sa, _, _ = a.assemble(q, .1)
+    sb, _, _ = b.assemble(q, .1)
+    np.testing.assert_array_equal(a.rate.observed, b.rate.observed)
+    np.testing.assert_array_equal(a.rate.angular, b.rate.angular)
+    np.testing.assert_allclose(a.rate.target.sum(0), b.rate.target.sum(0), atol=1.e-11)
+    assert b.rate.target[:, 0].std() < a.rate.target[:, 0].std()
+    for u,v in zip(sa,sb):
+        for name in ("g", "H", "con_C", "con_D", "con_curv"):
+            np.testing.assert_array_equal(getattr(u, name), getattr(v, name))

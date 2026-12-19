@@ -19,6 +19,12 @@ in the existing block-sparse SQP. No post-filter is applied to exported motions.
 | `damp` | Weight 0.35 s²/rad² on wrist angular velocity about a zero reference. |
 | `track` | Same weight using the measured reference. Equivalent timescale √(0.35/22) ≈ 126 ms. |
 
+A second, separate development comparison uses `--variants track40`. It changes only the Gaussian
+width on the reference increments, from 18 to 40 ms at the same rate precision. Run in a new
+directory. The evaluator still scores the original samples and can separately compare both motions
+after equal smoothing of their rotation matrices. The original 18 ms experiment is archived at
+`af0d3db`. Do not mix its cached outputs with a later checkout.
+
 Every solve uses the original hierarchy result, velocity projection and 16-iteration allowance. The
 script verifies the input files, controls, mapping and initialization, then writes a separate output
 tree. Runtime can differ. No retry or final candidate selection enters the comparison.

@@ -24,6 +24,7 @@ VARIANTS = {
     "pose": (0., True, 2.),
     "damp": (.35, False, 1.),
     "track": (.35, True, 1.),
+    "track40": (.35, True, 1.),
 }
 PARENT = "glide-lm"
 
@@ -66,6 +67,7 @@ def solve(record, scale, variant, args):
     folder = args.out/clip/scale
     parent = load(folder/(PARENT+".json"))
     w, track, posture = VARIANTS[variant]
+    sigma = .040 if variant == "track40" else .018
     mode = f"wrist-{variant}"
     file, dest = folder/(mode+".npz"), folder/(mode+".json")
     stage = folder/(mode+"-stages.npz")
@@ -75,7 +77,7 @@ def solve(record, scale, variant, args):
                targets_sha256=load(folder.parent/"input.json")["targets_sha256"],
                control_trace_sha256=parent["trace_sha256"], implementation=args.code,
                seed="hierarchy", seed_scale=scale, max_iter=16, config=asdict(cost),
-               wrist_rate=w, track=track, reference_sigma_s=.018)
+               wrist_rate=w, track=track, reference_sigma_s=sigma)
     if dest.exists():
         r = load(dest)
         if (any(r[k] != v for k, v in key.items()) or r["output_sha256"] != file_hash(file)
@@ -99,7 +101,7 @@ def solve(record, scale, variant, args):
         np.testing.assert_array_equal(z["initial"], initial)
     tic = perf_counter()
     solver = WristSolver(r, plan, cost, human=motion, seed=initial, max_iter=16,
-                         weight=w, tracking=track)
+                         weight=w, tracking=track, sigma_s=sigma)
     refined, info = solver.refine(initial)
     elapsed = perf_counter() - tic + setup_s
     if variant == "rerun":
