@@ -13,6 +13,38 @@ from .evidence import phase_curves
 from .trajectory import difference
 
 
+def constrained_step(hessian, gradient, matrix, lo, hi, deadline):
+    """Solve a sparse convex QP, keeping equalities separate from the one-sided inequalities."""
+    import clarabel
+
+    if np.any(lo > hi):
+        return None, "PrimalInfeasible"
+    eq = lo == hi
+    lower, upper = np.isfinite(lo) & ~eq, np.isfinite(hi) & ~eq
+    rows = sparse.vstack([matrix[eq], -matrix[lower], matrix[upper]], format="csc")
+    b = np.r_[lo[eq], -lo[lower], hi[upper]]
+    neq = int(eq.sum())
+    cones = []
+    if neq:
+        cones.append(clarabel.ZeroConeT(neq))
+    if neq < len(b):
+        cones.append(clarabel.NonnegativeConeT(len(b) - neq))
+    options = clarabel.DefaultSettings()
+    options.verbose = False
+    options.max_threads = 1
+    options.max_iter = 60
+    remaining = deadline - time.perf_counter()
+    if remaining <= 0:
+        return None, "time_limit"
+    options.time_limit = min(remaining, 30.)
+    P = sparse.triu(hessian, format="csc")
+    result = clarabel.DefaultSolver(P, gradient, rows, b, cones, options).solve()
+    status = str(result.status)
+    if status not in ("Solved", "AlmostSolved") or not np.isfinite(result.x).all():
+        return None, status
+    return np.asarray(result.x), status
+
+
 def window_solver(verifier, begin, end):
     src = verifier.motion.source
     cut = slice(begin, end)
@@ -100,8 +132,6 @@ class Refiner:
         return (float(bad), float(terms.merit(sv.cfg) + adapt + regularizer + extra))
 
     def _qp(self, q, delta, deadline):
-        import osqp
-
         sv, T, D = self.sv, self.sv.T, self.sv.nv
         stages, c, terms = sv.assemble(q, delta)
         extra, soft = self.tasks.eval(q, True)
@@ -146,18 +176,12 @@ class Refiner:
         B, r, w = soft.build()
         H = H + B.T @ sparse.diags(w) @ B
         g -= B.T @ (w * r)
-        qp = osqp.OSQP()
-        remaining = deadline - time.perf_counter()
-        if remaining <= 0:
-            return metric, None, "time_limit"
-        qp.setup(P=sparse.triu(H, format="csc"), q=g, A=A, l=lo, u=hi, verbose=False, eps_abs=1.e-6,
-                 eps_rel=1.e-5, max_iter=2500, polishing=True, time_limit=min(remaining, 30.))
-        res = qp.solve(raise_error=False)
-        if res.info.status_val not in (1, 2) or not np.isfinite(res.x).all():
-            return metric, None, res.info.status
-        dq = res.x[:T * D].reshape(T, D).copy()
+        step, status = constrained_step(H, g, A, lo, hi, deadline)
+        if step is None:
+            return metric, None, status
+        dq = step[:T * D].reshape(T, D).copy()
         dq[~self.active] = 0.
-        return metric, dq, res.info.status
+        return metric, dq, status
 
     def solve(self, *, initial=None, max_iter=6, deadline=np.inf):
         q = self.reference.copy()
@@ -171,7 +195,7 @@ class Refiner:
             log = dict(status=status, delta=delta, accepted=False, before_m=old_bad, before=old_loss)
             history.append(log)
             if dq is None:
-                if "infeasible" in status and delta < .2:
+                if "Infeasible" in status and delta < .2:
                     delta *= 2.
                     continue
                 break

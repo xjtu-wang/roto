@@ -9,7 +9,7 @@ from roto import load_robot
 from roto.quality.accept import GUARDS, compare, windows
 from roto.quality.constraints import Modules, Rows
 from roto.quality.files import export
-from roto.quality.refine import Refiner
+from roto.quality.refine import Refiner, constrained_step
 from roto.quality.source import file_hash, read
 from roto.quality.verify import Verifier
 
@@ -61,8 +61,23 @@ def test_sparse_rows_share_a_contact_anchor():
     np.testing.assert_allclose(m @ np.tile([.1, .2], 3), 0.)
 
 
+def test_sparse_qp_obeys_both_signs_equalities_and_timeout():
+    pytest.importorskip("clarabel")
+    from scipy import sparse
+
+    A = sparse.eye(3, format="csc")
+    g = np.array([5., -5., 9.])
+    low, high = np.array([1., -np.inf, .3]), np.array([np.inf, 2., .3])
+    q, status = constrained_step(A, g, A, low, high, np.inf)
+    np.testing.assert_allclose(q, [1., 2., .3], atol=1e-6)
+    assert status == "Solved"
+    assert constrained_step(A, g, A, low, high, 0) == (None, "time_limit")
+    low[2] = .4
+    assert constrained_step(A, g, A, low, high, np.inf) == (None, "PrimalInfeasible")
+
+
 def test_sqp_window_holds_exterior_and_does_not_create_hard_violations(tmp_path):
-    pytest.importorskip("osqp")
+    pytest.importorskip("clarabel")
     f = conftest.write_fixture_bvh(tmp_path / "f.bvh")
     robot = load_robot("unitree_g1")
     motion = read(dict(dataset="boneseed", scene="flat", id="f", path=f.name, sha256=file_hash(f)),
