@@ -321,6 +321,11 @@ COSTS["relation2"] = replace(COSTS["damped"], crossing=6000., topology=48000.)
 COSTS["relation3"] = replace(COSTS["relation2"], topology=160000.)
 COSTS["signed"] = replace(COSTS["relation3"], separation=48000.)
 COSTS["inside"] = replace(COSTS["damped"], topology=160000.)
+# Test the interaction of event preservation, slow joint travel and joint clearance in this order.
+# On a clip without a trusted forearm window, balanced is identical to flanks.
+COSTS["balanced"] = replace(COSTS["signed"], prominence=15000., hand_returns=6000.)
+COSTS["bounded"] = replace(COSTS["balanced"], arc=10.)
+COSTS["interior"] = replace(COSTS["bounded"], reserve=160.)
 
 
 def ablations(cost):

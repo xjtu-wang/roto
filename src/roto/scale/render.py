@@ -1,0 +1,274 @@
+"""Render a fixed, synchronized human/G1/G1 window on the original 120 Hz study clock.
+
+MUJOCO_GL=egl python -m roto.scale.render human.npz a.npz b.npz video --start 216 --stop 324 \
+    --labels DAMPED ARC --view front --metric left_upper
+MUJOCO_GL=egl python -m roto.scale.render --batch windows.json
+
+Example windows.json (relative paths resolve beside the manifest, both bounds are inclusive):
+[
+  {"human":"x/human.npz", "first":"x/team/order.npz", "second":"x/team/relation.npz",
+   "out":"clips/arms", "start":24, "stop":144, "metric":"overlap", "view":"front"},
+  {"human":"y/human.npz", "first":"y/team/damped.npz", "second":"y/team/arc.npz",
+   "out":"clips/stretch", "start":216, "stop":324, "metric":"right_upper", "view":"side"}
+]
+The overlap curve is the signed interior crossing margin in mm. left_upper and right_upper show
+direction relative to the initial human upper arm in chest coordinates. The _upper_error curves
+compare each world direction to the simultaneous human pose. _upper_arc shows local rotational travel.
+"""
+import argparse
+import json
+import subprocess
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from PIL import ImageDraw
+
+from .. import kin, load_robot
+from ..quality.evidence import chest_axes, unit
+from ..quality.files import dump
+from ..quality.render import NAVY, VIEWS, Panels
+from ..quality.replay import read_export, sole_samples, source_soles
+from ..quality.source import Motion, file_hash
+from ..retarget.clip import write_npz
+from .local import body_poses, robot_chain, source_chain
+from .overlap import project
+from .targets import JOINT_IDS
+
+SOURCE_FPS = 120
+OUTPUT_FPS = 30
+STRIDES = {"normal": 4, "quarter": 1}
+CROSS = {"overlap": (2, "CROSSING MARGIN"), "cross_depth": (1, "L-R DEPTH"), "cross_gap": (0, "PROJECTED GAP")}
+SIDES = ("left", "right")
+METRICS = (*CROSS, "wrists", *(f"{s}_{k}" for s in SIDES for k in
+                              ("upper", "upper_error", "upper_arc", "reach", "hand", "bend", "foot")))
+
+
+def samples(n, start, stop, speed="both"):
+    """No interpolation or duplicate last frame. A non-aligned stop appears only in the quarter-speed film."""
+    if (not isinstance(start, int) or not isinstance(stop, int) or not 0 <= start <= stop < n
+            or speed not in ("both", *STRIDES)):
+        raise ValueError("invalid inclusive frame interval or playback speed")
+    return {mode: list(range(start, stop+1, step)) for mode, step in STRIDES.items()
+            if mode == speed or speed == "both"}
+
+
+def _angle(a, b):
+    return np.rad2deg(np.arctan2(np.linalg.norm(np.cross(a, b), axis=-1), (a*b).sum(-1)))
+
+
+def signal(human, robot, poses, metric, start):
+    """All three curves use the same body landmarks, units, physical clock and vertical scale."""
+    if metric not in METRICS or len(poses) != 2:
+        raise ValueError("expected a supported metric and two robot trajectories")
+    fk = [body_poses(robot, q) for q in poses]
+    points = [human.joints[:, JOINT_IDS], *(p for p, _ in fk)]
+    unit_name = "mm"
+    if metric in CROSS:
+        col, title = CROSS[metric]
+        values = np.stack([project(p, human=False)[:, col] for p in points])
+    elif metric == "wrists":
+        title = "WRIST DISTANCE"
+        values = 1000.*np.stack([np.linalg.norm(p[:, 12]-p[:, 13], axis=1) for p in points])
+    else:
+        side, kind = metric.split("_", 1)
+        f = SIDES.index(side)
+        a = np.stack([p[:, 10+f]-p[:, 8+f] for p in points])
+        b = np.stack([p[:, 12+f]-p[:, 10+f] for p in points])
+        label = side.upper() + " "
+        if kind == "reach":
+            title, values = label+"REACH", 1000.*np.linalg.norm(a+b, axis=2)
+        elif kind == "hand":
+            title, values = label+"HAND VS SHOULDER", 1000.*(a+b)[:, :, 2]
+        elif kind == "foot":
+            soles = sole_samples(robot)[f]
+            feet = [source_soles(human, robot)[:, f]]
+            feet.extend(p[:, 6+f, None]+soles @ rot[:, 6+f].transpose(0, 2, 1) for p, rot in fk)
+            title, values = label+"SOLE HEIGHT", 1000.*np.stack(feet)[..., 2].min(2)
+        elif kind == "bend":
+            title, unit_name, values = label+"ELBOW BEND", "deg", _angle(a, b)
+        elif kind == "upper_arc":
+            part = side+"_arm"
+            chains = [source_chain(human, part), *(robot_chain(p, rot, part) for p, rot in fk)]
+            arcs = np.stack([c.arc()[:, 3] for c in chains])
+            title, unit_name = label+"UPPER ARM TURN", "deg"
+            values = np.rad2deg(arcs-arcs[:, start:start+1])
+        elif kind == "upper_error":
+            title, unit_name, values = label+"ARM VS HUMAN", "deg", _angle(a, a[0])
+        else:
+            # Angle of each upper-arm direction relative to the same initial human direction in chest axes.
+            axes = np.stack([chest_axes(p[:, 8:10], p[:, 2:4].mean(1)) for p in points])
+            local = unit(np.einsum("sti,stij->stj", a, axes))
+            title, unit_name, values = label+f"ARM VS HUMAN F{start}", "deg", _angle(local, local[0, start])
+    if values.shape != (3, len(human.time)) or not np.isfinite(values).all():
+        raise ValueError("invalid metric values")
+    return dict(title=title, unit=unit_name, values=values)
+
+
+class _Panels(Panels):
+    """The existing three-column renderer, with one camera shared across frames and playback rates."""
+    def fix(self, view, camera):
+        self.fixed = super().camera(view)
+        if camera is not None:
+            if len(camera) != 6 or not np.isfinite(camera).all() or camera[3] <= 0:
+                raise ValueError("camera requires lookat XYZ, distance, azimuth and elevation")
+            self.fixed.lookat[:] = camera[:3]
+            self.fixed.distance, self.fixed.azimuth, self.fixed.elevation = camera[3:]
+        if self.signal:
+            values = self.signal["values"][:, self.start:self.stop]
+            lo, hi = self.limits
+            hi = max(hi, 0.)
+            self.limits = lo, hi
+            self.graph = (values-lo)/(hi-lo)
+        c = self.fixed
+        return [*c.lookat.tolist(), c.distance, c.azimuth, c.elevation]
+
+    def camera(self, view):
+        return self.fixed
+
+    def chart(self, draw, i, t):
+        super().chart(draw, i, t)
+        lo, hi = self.limits
+        if lo < 0. < hi:
+            # Distinguish a sign reversal from movement that stays on one side of zero.
+            y = self.h+48+86-48*(-lo)/(hi-lo)
+            x0, x1 = i*self.w+60, (i+1)*self.w-18
+            k = x0+(x1-x0)*(t-self.start)/max(1, self.stop-self.start-1)
+            for x in range(x0, x1-3, 8):
+                if abs(x-k) > 7:
+                    draw.line((x, y, x+3, y), "#88A1B7")
+
+    def stamp(self, image, mode):
+        draw = ImageDraw.Draw(image)
+        x, y = image.width//2-50, image.height-27
+        draw.rectangle((x-80, y-15, x+80, y+15), fill=NAVY)
+        draw.text((x, y), "1x  NORMAL" if mode == "normal" else "0.25x  SLOW",
+                  fill="#FDB76F", font=self.fonts[4], anchor="mm")
+
+
+def _encode(panels, indices, folder, view):
+    # Render the union only once. Normal playback reads every fourth synchronized quarter-speed frame.
+    frames = sorted(set().union(*indices.values()))
+    preview = frames[len(frames)//2]
+    with ExitStack() as stack:
+        encoders = {}
+        for mode in indices:
+            path = folder/(mode+".mp4")
+            cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                   "-s", f"{3*panels.w}x{panels.total_height}", "-framerate", str(OUTPUT_FPS), "-i", "pipe:0",
+                   "-an", "-c:v", "libx264", "-threads", "2", "-crf", "16", "-pix_fmt", "yuv420p",
+                   "-movflags", "+faststart", str(path)]
+            encoders[mode] = stack.enter_context(subprocess.Popen(cmd, stdin=subprocess.PIPE))
+        for t in frames:
+            image = panels.frame(t, view)
+            for mode, proc in encoders.items():
+                if (t-frames[0]) % STRIDES[mode] == 0:
+                    panels.stamp(image, mode)
+                    proc.stdin.write(image.tobytes())
+            if t == preview:
+                image.save(folder/"preview.png")
+        for proc in encoders.values():
+            proc.stdin.close()
+        for mode, proc in encoders.items():
+            if proc.wait():
+                raise RuntimeError(f"ffmpeg failed on {mode} playback")
+    return preview
+
+
+def render(human, first, second, out, *, start=0, stop=None, view="front", labels=None, metric=None, speed="both",
+           size=(480, 512), camera=None):
+    """Write 30 fps MP4s, one preview and a replay key. The optional curve is also saved at 120 Hz."""
+    human, first, second, out = map(Path, (human, first, second, out))
+    motion = Motion.load(human)
+    n = len(motion.time)
+    if motion.source.fps != SOURCE_FPS:
+        raise ValueError("expected a 120 Hz study trajectory")
+    stop = n-1 if stop is None else stop
+    indices = samples(n, start, stop, speed)
+    if labels is None:
+        labels = [p.stem.upper() if first.stem != second.stem else f"{p.parent.name} / {p.stem}".upper()
+                  for p in (first, second)]
+    if (view not in VIEWS or isinstance(labels, str) or len(labels) != 2 or not all(isinstance(s, str) for s in labels)
+            or len(size) != 2 or size[0] < 320 or size[1] < 240
+            or not all(isinstance(v, int) and v % 2 == 0 for v in size)):
+        raise ValueError("expected a named view, two labels and even panel dimensions >= 320 by 240")
+    labels = list(labels)
+    if metric is not None and metric not in METRICS:
+        raise ValueError("unknown curve")
+    inputs = [human, first, second]
+    config = dict(paths=[str(p.resolve()) for p in inputs], hashes=[file_hash(p) for p in inputs],
+                  start=start, stop=stop, labels=labels, view=view, metric=metric, speed=speed, size=list(size),
+                  camera=list(camera) if camera is not None else None)
+    key = out/"key.json"
+    if key.exists():
+        prior = json.loads(key.read_text())
+        if (prior["config"] == config and all(file_hash(out/p) == sha for p, sha in prior["files"].items())):
+            return prior
+        raise FileExistsError("different or modified replay in output directory")
+    out.mkdir(exist_ok=True, parents=True)
+    trace = None
+    if metric is not None:
+        robot = load_robot("unitree_g1")
+        model = kin.load_model(robot.model_path)
+        poses = [read_export(path, model, motion)[0] for path in inputs[1:]]
+        trace = signal(motion, robot, poses, metric, start)
+    with TemporaryDirectory(dir=out) as work:
+        folder = Path(work)
+        panels = _Panels(motion, inputs[1:], start, stop+1, size, labels, trace)
+        try:
+            fixed = panels.fix(view, camera)
+            preview = _encode(panels, indices, folder, view)
+        finally:
+            panels.close()
+        if trace:
+            frames = np.arange(start, stop+1)
+            write_npz(folder/"metric.npz", frames=frames, source_frame=motion.source_frame[frames],
+                      time=motion.time[frames], values=trace["values"][:, frames], unit=trace["unit"],
+                      title=trace["title"], labels=np.array(["HUMAN", *labels]))
+        files = {p.name: file_hash(p) for p in folder.iterdir()}
+        result = dict(config=config, input_fps=SOURCE_FPS, output_fps=OUTPUT_FPS, frames=indices,
+                      camera=fixed, preview_frame=preview, files=files)
+        for name in files:
+            (folder/name).replace(out/name)
+        dump(key, result)
+    return result
+
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("files", nargs="*", type=Path, help="HUMAN FIRST SECOND OUT")
+    p.add_argument("--batch", type=Path, help="JSON list of replay windows")
+    p.add_argument("--start", type=int, default=0)
+    p.add_argument("--stop", type=int, help="last included source frame, zero-based")
+    p.add_argument("--view", choices=VIEWS, default="front")
+    p.add_argument("--labels", nargs=2)
+    p.add_argument("--size", type=int, nargs=2, default=(480, 512))
+    p.add_argument("--camera", type=float, nargs=6, metavar=("X", "Y", "Z", "DIST", "AZ", "EL"))
+    p.add_argument("--metric", choices=METRICS)
+    p.add_argument("--speed", choices=(*STRIDES, "both"), default="both")
+    args = vars(p.parse_args())
+    files, batch = args.pop("files"), args.pop("batch")
+    fields = ("human", "first", "second", "out")
+    if batch is None and len(files) == 4:
+        jobs = [dict(zip(fields, files))]
+    elif batch is not None and not files:
+        jobs = json.loads(batch.read_text())
+        if not isinstance(jobs, list) or not jobs:
+            p.error("batch must be a nonempty JSON list")
+        for row in jobs:
+            if not isinstance(row, dict) or not set(fields).issubset(row) or row.keys() - set(fields) - args.keys():
+                p.error("expected human, first, second, out and known options in each batch record")
+            for k in fields:
+                row[k] = batch.parent/row[k]
+    else:
+        p.error("provide HUMAN FIRST SECOND OUT or --batch windows.json")
+    for row in jobs:
+        result = render(**(args | row))
+        print(json.dumps(dict(out=str(row["out"]), frames={k: len(v) for k, v in result["frames"].items()})),
+              flush=True)
+
+
+if __name__ == "__main__":
+    main()
