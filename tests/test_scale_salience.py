@@ -78,3 +78,28 @@ def test_all_spatial_signals_match_replayed_g1_and_directional_derivative():
         a.evaluate(kin.integrate(model, q, dq, h))
         return loss.apply(None)
     np.testing.assert_allclose((f(1.e-6)-f(-1.e-6))/2.e-6, predicted, atol=2.e-5)
+
+
+def test_an_already_high_peak_is_not_driven_up_by_insufficient_return():
+    from roto.scale.salience import contrasts
+
+    r = load_robot("unitree_g1")
+    q = np.tile(r.bind_qpos, (151, 1))
+    q[:, 2] = .8
+    plan = known(r, q, 120.)
+    plan.xyz[:, 20, 2] = plan.xyz[:, 16, 2] - .32
+    plan.xyz[45:105, 20, 2] += .16
+    events = SimpleNamespace(peaks=[Peak("left_hand", 75, 10, 140, .16)])
+    signal = plan.xyz[:, 20, 2] - plan.xyz[:, 16, 2] + .05
+    signal[45:105] -= .04
+    coupled = contrasts(events, plan, sole_samples(r), 12.e3)
+    assert sum(hinge(signal, c)[0] for c in coupled) > 0.
+    high, a, b = contrasts(events, plan, sole_samples(r), 12.e3, separate=True)
+    assert hinge(signal, high)[0] == 0.
+    for c in (a, b):
+        cost, grad, _ = hinge(signal, c)
+        assert cost > 0. and grad.sum() > 0.
+    # A one-frame sample at either end is correctly extended, never zero padded.
+    for k in (0, 150):
+        frames, coeff = stencil(len(q), 120., k)
+        assert coeff @ signal[frames] == pytest.approx(smooth(signal, 120.)[k])

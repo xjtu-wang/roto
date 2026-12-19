@@ -142,3 +142,24 @@ def test_two_unexplained_subthreshold_steps_are_visible(g1, fps, width):
     assert row["span_s"] > .5 and row["excursion"] == pytest.approx(2.1)
     assert row["spread_only"] or row["effective_s"] >= .35
     assert not inspect_long(known(g1, q, fps).motion, q)
+
+
+@pytest.mark.parametrize("fps", [30, 60, 120])
+def test_counterrotating_links_can_explain_a_large_relative_bend(g1, fps):
+    t = np.arange(fps+1)/fps
+    q = np.tile(g1.bind_qpos, (len(t), 1))
+    q[:, 2] = .796
+    # The measured leg segments each rotate by 1.15 rad. Their relative rotation is 2.30 rad.
+    q[:, 7], q[:, 10] = -1.15*t, 2.30*t
+    q[:, 22], q[:, 23], q[:, 25] = -.45-1.1*t, .1, -.6+2.2*t
+    q[:, 29], q[:, 30], q[:, 32], q[:, 34] = -.8, -.15, 1.25-1.1*t, -1.1+2.2*t
+    observed = known(g1, q, fps).motion
+    assert not inspect_long(observed, q)
+    # A static source cannot justify those same three excursions. Preserve all three review leads.
+    frozen = known(g1, np.tile(q[0], (len(t), 1)), fps).motion
+    rows = inspect_long(frozen, q)
+    assert {e["name"] for e in rows} == {"left_knee_joint", "left_elbow_joint", "right_wrist_pitch_joint"}
+    assert all(x["extra_rad"] > 2.1 for x in rows)
+    # If the local orientation channels are unavailable, knee flexion is also visible in the bone directions.
+    from_positions = replace(observed, frames=frozen.frames)
+    assert all(e["part"] != "left_leg" for e in inspect_long(from_positions, q))

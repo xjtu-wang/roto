@@ -5,7 +5,7 @@ import numpy as np
 
 from .. import kin, load_robot
 from ..quality.evidence import unit
-from ..quality.verify import CHAINS, validate_g1
+from ..quality.verify import CHAINS, angle, validate_g1
 from .local import source_chain
 
 # Independent of the fast 0.03–0.5 s channel. Seconds, radians and dimensionless travel fractions.
@@ -27,7 +27,7 @@ def _sum(x):
     return np.vstack([np.zeros(x.shape[1]), np.cumsum(x, axis=0)])
 
 
-def _source(chain):
+def _source(chain, segments):
     """Cumulative local arc, including out-and-back turns and directions visible in positions alone.
 
     A wrist turn can explain a wrist hinge excursion but cannot explain a shoulder pitch. For proximal
@@ -40,14 +40,23 @@ def _source(chain):
                             np.sum(d[:-1]*d[1:], axis=2))
     angles = np.diff(arc[:, 3:], axis=0)
     angles[:, :2] = np.maximum(angles[:, :2], directions)
-    return arc, _sum(np.maximum.accumulate(angles, axis=1))
+    budget = np.maximum.accumulate(angles, axis=1)[:, segments]
+    # Opposing segment turns can add at a joint. A thigh swinging back 1.15 rad while the shank
+    # turns forward 1.15 rad can explain a full 2.3 rad knee bend. Only the matching articulation
+    # gets this extra allowance: a rotating hand must not hide an unsupported shoulder excursion.
+    relative = chain.rot[:, :-1].transpose(0, 1, 3, 2) @ chain.rot[:, 1:]
+    rel_angle = angle(relative[:-1], relative[1:])
+    bend = np.arctan2(np.linalg.norm(np.cross(d[:, 0], d[:, 1]), axis=1), (d[:, 0]*d[:, 1]).sum(1))
+    budget[:, 3] = np.maximum.reduce([budget[:, 3], rel_angle[:, 0], np.abs(np.diff(bend))])
+    budget[:, 4:] = np.maximum(budget[:, 4:], rel_angle[:, 1:])
+    return arc, _sum(budget)
 
 
 def _windows(hinges, source, part, t, widths):
     joints = CHAINS[part][0]
     # Shoulder roll is the arm's first marker, hip pitch the leg's. A shoulder yaw is visible at the elbow.
     segments = (0, 0, 1, 1, 2, 2, 2) if part.endswith("_arm") else (0, 1, 1, 1, 2, 2)
-    arc, budget = _source(source)
+    arc, budget = _source(source, segments)
     dx = np.abs(np.diff(hinges, axis=0))
     speed = dx/np.diff(t)[:, None]
     travel, energy = _sum(dx), _sum(dx*speed)
@@ -55,7 +64,7 @@ def _windows(hinges, source, part, t, widths):
     for w in widths:
         net = np.abs(hinges[w:]-hinges[:-w])
         walked = travel[w:]-travel[:-w]
-        spent = (budget[w:]-budget[:-w])[:, segments]
+        spent = budget[w:]-budget[:-w]
         extra = net-spent
         # Effective duration = net² / integral(speed²). A short burst plus a long hold remains a short burst.
         effective = net**2 / np.maximum(energy[w:]-energy[:-w], 1.e-15)

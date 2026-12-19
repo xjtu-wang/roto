@@ -37,6 +37,7 @@ class MotionCost:
     height: float = 0.           # additional world-Z precision on the same anatomical base
     rate: float = 0.             # smooth hinge-rate cost relative to instantaneous source activity
     prominence: float = 0.       # one-sided deficit on spatial changes at source event frames
+    separate: bool = False       # evaluate hand peaks and returns in shoulder-relative coordinates
     arc: float = 0.              # hinge travel in several time windows relative to the moving source
     reserve: float = 0.          # soft interior preference within three degrees of a hinge bound
     crossing: float = 0.         # front-to-back order and proximity at matched forearm fractions
@@ -140,7 +141,8 @@ class MotionSolver(SoftSolver):
             self.trust = confidence(robot, mapping, human, seed, bend=cost.bend)
         evidence = Evidence(human, robot, Policy())
         self.crossing = Crossing(self.model, evidence, cost.crossing, topology=cost.topology)
-        self.prominence = Prominence(robot, self.model, evidence, mapping, cost.prominence) if cost.prominence else None
+        self.prominence = (Prominence(robot, self.model, evidence, mapping, cost.prominence, separate=cost.separate)
+                           if cost.prominence else None)
         self.trajectory = np.empty((self.T, 12))
         self.jac = np.empty((self.T, 12, self.nv))
         desired = smooth(self.goal, self.fps, cost.slow) if cost.slow else self.goal
@@ -303,6 +305,7 @@ COSTS["pace"] = replace(COSTS["match"], rate=.12)
 COSTS["damped"] = replace(COSTS["match"], rate=.36)
 COSTS["peaks"] = replace(COSTS["damped"], prominence=4500.)
 COSTS["peaks2"] = replace(COSTS["damped"], prominence=15000.)
+COSTS["shape"] = replace(COSTS["peaks2"], separate=True)
 COSTS["arc"] = replace(COSTS["damped"], arc=10.)
 COSTS["arc2"] = replace(COSTS["damped"], arc=36.)
 COSTS["reserve"] = replace(COSTS["damped"], reserve=160.)
@@ -344,7 +347,9 @@ def ablations(cost):
     if cost.rate:
         variants.update(rate=replace(cost, rate=0.))
     if cost.prominence:
-        variants.update(prominence=replace(cost, prominence=0.))
+        variants.update(prominence=replace(cost, prominence=0., separate=False))
+    if cost.separate:
+        variants.update(separate=replace(cost, separate=False))
     if cost.arc:
         variants.update(arc=replace(cost, arc=0.))
     if cost.reserve:

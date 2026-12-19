@@ -20,20 +20,21 @@ class Contrast:
     base: int
 
 
-def stencil(n, fps, a, b):
+def stencil(n, fps, a, b=None):
     """Sparse weights for smooth(x)[a] - smooth(x)[b], with the same nearest extension at both ends."""
     sigma = .04*fps
     width = int(4*sigma+.5)
     k = np.arange(-width, width+1)
     g = np.exp(-.5*(k/sigma)**2)
     g /= g.sum()
-    col = np.clip(np.r_[a+k, b+k], 0, n-1)
-    weights = np.bincount(col, weights=np.r_[g, -g], minlength=n)
+    weights = np.bincount(np.clip(a+k, 0, n-1), weights=g, minlength=n)
+    if b is not None:
+        weights -= np.bincount(np.clip(b+k, 0, n-1), weights=g, minlength=n)
     selected = np.flatnonzero(np.abs(weights) > 1.e-15)
     return selected, weights[selected]
 
 
-def contrasts(evidence, mapping, sole, precision):
+def contrasts(evidence, mapping, sole, precision, *, separate=False):
     """Protect mapped prominence on both flanks. Do not require matching an absolute hand height.
 
     The time window and extremum identities come only from human motion. Speeds already have a separate
@@ -54,6 +55,17 @@ def contrasts(evidence, mapping, sole, precision):
         desired = .95*min(p.value, delta)
         if desired <= 0.:
             continue
+        if separate and p.kind.endswith(("_hand", "_reach")):
+            # Separate one-sided costs in shoulder-relative coordinates. A correct high point cannot
+            # be pushed higher by an arm that did not return far enough on either side of the peak.
+            high = y[p.frame] - .5*(delta-desired)
+            low = high-desired
+            ids, weights = stencil(len(x), fps, p.frame)
+            result.append(Contrast(p.kind, ids, weights, high, precision*fps*.10, p.frame, p.frame))
+            for base in (p.start, p.stop):
+                ids, weights = stencil(len(x), fps, base)
+                result.append(Contrast(p.kind, ids, -weights, -low, precision*fps*.10, p.frame, base))
+            continue
         for base in (p.start, p.stop):
             ids, weights = stencil(len(x), fps, p.frame, base)
             result.append(Contrast(p.kind, ids, weights, desired, precision*fps*.10, p.frame, base))
@@ -73,11 +85,11 @@ def hinge(trace, term):
 
 
 class Prominence:
-    def __init__(self, robot, model, evidence, mapping, weight):
+    def __init__(self, robot, model, evidence, mapping, weight, *, separate=False):
         n = len(mapping.xyz)
         self.sole = sole_samples(robot)
         self.bodies = np.array([model.body(x).id for x in BODIES])
-        self.terms = contrasts(evidence, mapping, self.sole, weight)
+        self.terms = contrasts(evidence, mapping, self.sole, weight, separate=separate)
         self.sample = [set() for _ in range(n)]
         for term in self.terms:
             for i in term.frames:
