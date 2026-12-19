@@ -10,7 +10,7 @@ from roto.scale.soft import SoftSolver
 from roto.scale.targets import construct
 
 
-@pytest.mark.parametrize("mode", ["motion", "body", "body-no-body", "axis", "prior", "guard"])
+@pytest.mark.parametrize("mode", ["motion", "body", "body-no-body", "axis", "prior", "guard", "height", "vertical"])
 def test_motion_derivative(tmp_path, mode):
     bvh = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
     r = load_robot("unitree_g1")

@@ -30,6 +30,7 @@ class MotionCost:
     shoulder: float = 1.
     skin: float = 1.
     adaptive: float = 0.
+    height: float = 0.           # additional world-Z precision on the same anatomical base
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -135,6 +136,13 @@ class MotionSolver(SoftSolver):
                 J = fr.bj.jacp[self.body_ids[0]]
                 fr.g += cost.base * (J.T @ e)
                 fr.H += cost.base * (J.T @ J)
+        if cost.height:
+            dz = self.data.xpos[self.body_ids[0], 2] - self.root[t, 2]
+            fr.point += .5 * cost.height * dz**2
+            if with_jac:
+                J = fr.bj.jacp[self.body_ids[0], 2]
+                fr.g += cost.height * dz * J
+                fr.H += cost.height * np.outer(J, J)
         if len(self.rot_bodies):
             axes = self.data.xmat[self.rot_bodies].reshape(-1, 3, 3).transpose(0, 2, 1).reshape(-1, 3)
             e = axes.ravel() - self.rot_goal[t]
@@ -218,6 +226,9 @@ COSTS["skin"] = replace(COSTS["axis"], skin=.3)
 COSTS["tune"] = replace(COSTS["axis"], adaptive=4., skin=.3)
 COSTS["match"] = replace(COSTS["tune"], base=10500., pelvis=95., chest=115., wrist_axis=22., ankle_axis=48.,
                          tracking=replace(COSTS["axis"].tracking, wrist=42000., ankle=80000.))
+COSTS["height"] = replace(COSTS["body"], height=19200.)
+COSTS["vertical"] = replace(COSTS["axis"], height=19200.)
+COSTS["level"] = replace(COSTS["match"], height=15100.)
 
 
 def ablations(cost):
@@ -231,8 +242,8 @@ def ablations(cost):
         "smoothing": replace(cost, tracking=replace(w, smoothness=1., root_smoothness=1.)),
     }
     if cost.base or cost.chest or cost.pelvis:
-        variants.update(body=replace(cost, base=0., pelvis=0., chest=0.),
-                        base=replace(cost, base=0.), orientation=replace(cost, pelvis=0., chest=0.))
+        variants.update(body=replace(cost, base=0., height=0., pelvis=0., chest=0.),
+                        base=replace(cost, base=0., height=0.), orientation=replace(cost, pelvis=0., chest=0.))
     if cost.wrist_axis or cost.ankle_axis:
         variants.update(axis=replace(cost, wrist_axis=0., ankle_axis=0.))
     if cost.branch:
@@ -247,6 +258,8 @@ def ablations(cost):
         variants.update(skin=replace(cost, skin=1.))
     if cost.adaptive:
         variants.update(adaptive=replace(cost, adaptive=0.))
+    if cost.height:
+        variants.update(height=replace(cost, height=0.))
     return variants
 
 
