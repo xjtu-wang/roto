@@ -12,7 +12,7 @@ from roto.scale.targets import construct
 
 @pytest.mark.parametrize("mode", ["motion", "body", "body-no-body", "axis", "prior", "guard", "height", "vertical",
                                   "rate", "arc", "reserve", "coupled", "knees", "kneepos", "leg", "integral",
-                                  "length-weighted", "torso"])
+                                  "length-weighted", "torso", "edge", "feet"])
 def test_motion_derivative(tmp_path, mode):
     bvh = conftest.write_fixture_bvh(tmp_path / "clip.bvh")
     r = load_robot("unitree_g1")
@@ -160,3 +160,24 @@ def test_cross_scale_arm_initialization_preserves_legs_waist_and_root():
     np.testing.assert_array_equal(y[:, 22:], p[:, 22:])
     with pytest.raises(ValueError):
         arm_start(q[:-1], p)
+
+
+@pytest.mark.parametrize("fps", [30., 60., 120.])
+def test_travel_reference_preserves_both_moving_cuts_and_interior(fps):
+    from roto.quality.evidence import smooth
+    from roto.scale.motion import travel_reference
+
+    rng = np.random.default_rng(9)
+    v = rng.normal(size=(4, 3))
+    for size in (1, 2, 4, 50):
+        ref = v[None, :, :]*np.arange(size)[:, None, None]/fps+.5
+        np.testing.assert_allclose(travel_reference(ref, fps, .018, True), np.diff(ref, axis=0), atol=1.e-14)
+    signal = rng.normal(size=(120, 4, 3))
+    edge = travel_reference(signal, fps, .018, True)
+    original = travel_reference(signal, fps, .018, False)
+    np.testing.assert_array_equal(original, np.diff(smooth(signal, fps, .018), axis=0))
+    np.testing.assert_allclose(edge.sum(0), signal[-1]-signal[0], atol=1.e-14)
+    np.testing.assert_allclose(edge[10:-10], original[10:-10], atol=1.e-14)
+    np.testing.assert_allclose(travel_reference(signal[::-1], fps, .018, True), -edge[::-1], atol=1.e-14)
+    padded = np.pad(signal, ((12, 12), (0, 0), (0, 0)), mode="reflect", reflect_type="odd")
+    np.testing.assert_allclose(edge, np.diff(smooth(padded, fps, .018)[12:-12], axis=0), atol=1.e-14)

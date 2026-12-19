@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 
 from .. import collision, kin, ocp
 from ..quality.evidence import Evidence, Policy, derivative, smooth, unit
@@ -53,6 +54,7 @@ class MotionCost:
     leg_segment: float = 0.      # metric hip-knee and knee-ankle vectors
     leg_lengths: bool = False    # use the G1 length of each leg segment, keeping its source direction
     leg_mismatch: float = 0.     # halve segment weight at this recorded leg-length mismatch in metres
+    odd_extension: bool = False  # keep moving boundaries in the reference increments
 
     def __post_init__(self):
         for k, v in vars(self).items():
@@ -72,6 +74,19 @@ def add_interval(stage, left, right, error, precision):
         stage.con_D = np.vstack((stage.con_D, right))
         stage.con_grad = np.concatenate((stage.con_grad, precision * error))
         stage.con_curv = np.concatenate((stage.con_curv, precision))
+
+
+def travel_reference(goal, fps, seconds, odd):
+    """Smooth increments with half-sample reflection, equivalent to an odd extension of positions.
+
+    The legacy position smoother extends the recording by holding the first and last positions fixed.
+    A cut through a moving gesture then has a spurious braking target at both ends.
+    """
+    if not seconds or len(goal) < 2:
+        return np.diff(goal, axis=0)
+    if not odd:
+        return np.diff(smooth(goal, fps, seconds), axis=0)
+    return gaussian_filter1d(np.diff(goal, axis=0), fps*seconds, axis=0, mode="reflect")
 
 
 def temporal_weights(motion, lam, gain):
@@ -166,8 +181,7 @@ class MotionSolver(SoftSolver):
                            if cost.prominence else None)
         self.trajectory = np.empty((self.T, 12))
         self.jac = np.empty((self.T, 12, self.nv))
-        desired = smooth(self.goal, self.fps, cost.slow) if cost.slow else self.goal
-        self.travel = np.diff(desired, axis=0).reshape(-1, 12)
+        self.travel = travel_reference(self.goal, self.fps, cost.slow, cost.odd_extension).reshape(-1, 12)
         # Avoid forcing a planted foot to follow the source ankle's XY velocity through a pivot.
         strength = evidence.confidence.max(axis=2)
         planted = np.maximum(strength[1:], strength[:-1])
@@ -388,6 +402,9 @@ COSTS["torso"] = replace(COSTS["attitude"], base=21000.)
 COSTS["length"] = replace(COSTS["integral-leg"], leg_lengths=True)
 COSTS["mismatch"] = replace(COSTS["integral-leg"], leg_mismatch=.04)
 COSTS["length-weighted"] = replace(COSTS["length"], leg_mismatch=.04)
+COSTS["posture"] = replace(COSTS["integral-leg"], base=16500., pelvis=165., chest=180.)
+COSTS["edge"] = replace(COSTS["posture"], odd_extension=True)
+COSTS["feet"] = replace(COSTS["edge"], ankle_axis=80.)
 # Control for the exact same hierarchy initialization and 16-step SQP allowance. Use native ROTO
 # weights plus only the direct soft position terms of the combined motion solver.
 COSTS["position"] = MotionCost(Weights(42000., 80000.), horizon_s=0., direction=0., proximity=0.)
@@ -455,6 +472,8 @@ def ablations(cost):
         variants.update(length=replace(cost, leg_lengths=False))
     if cost.leg_mismatch:
         variants.update(mismatch=replace(cost, leg_mismatch=0.))
+    if cost.odd_extension:
+        variants.update(edge=replace(cost, odd_extension=False))
     return variants
 
 
