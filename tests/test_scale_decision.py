@@ -84,3 +84,12 @@ def test_preserve_crossing_at_same_event():
         assert "crossing_regression" in reasons(before, trial(crossings=[after]))
     with pytest.raises(ValueError):
         reasons(before, trial(crossings=[]))
+
+
+def test_reducing_long_travel_without_losing_the_event():
+    old = trial(longArcs=1, worstLong=3.1, evidence={("long_arc", "left_arm"): [(100, 225, 158, 3.1)]})
+    new = trial("team/alt", longArcs=1, worstLong=1.8,
+                evidence={("long_arc", "left_arm"): [(100, 225, 158, 1.8)]})
+    assert choose(old, [new])[0] == "team/alt"
+    assert "larger_long_excursion" in reasons(new, old)
+    assert loss(old) == loss(dict(old, worstLocal=2.8))

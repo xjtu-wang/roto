@@ -3,7 +3,7 @@ import numpy as np
 
 from roto import load_robot
 from roto.quality.evidence import Evidence, Policy
-from roto.scale.audit import enrich, stage_evidence
+from roto.scale.audit import enrich, stage_evidence, swivel
 from roto.scale.counterfactual import known
 from roto.scale.guard import ENDS
 from roto.scale.local import body_poses
@@ -25,6 +25,10 @@ def test_known_fk_and_short_relationship_loss():
         np.testing.assert_allclose(values[name], 0., rtol=0., atol=1.e-8)
     assert len(touch) == 1 and len(values["touch"]) == 23
     assert stage_evidence(r, m, q, goals)["candidates"] == 0
+    bends, trace = swivel(m, p)
+    assert not bends["strict"]["windows"] and not bends["windows"]
+    assert trace["swivel_strict"].shape == (len(q), 4)
+    assert np.nanmax(trace["swivel_deg"]) < 1.e-6
     own = target.ends.copy()
     own[:, :2, 2] += .070
     measured = dict(actual=p[:, ENDS], own=np.linalg.norm(own-p[:, ENDS], axis=2)*1000.)
@@ -75,3 +79,16 @@ def test_phase_measurements_do_not_reward_raising_a_correct_peak():
     assert abs(row["target_amplitude"]-row["actual_amplitude"]) < 1.e-8
     for side in ("high_error", "left_error", "right_error", "curve_rmse"):
         np.testing.assert_allclose(row[side], 40.)
+
+def test_swivel_comparison_uses_identical_observable_frames():
+    from roto.scale.tables import paired_swivel
+    x = np.array([[3., 4., 5., 6.], [179., 151., 12., 0.]])
+    y = np.zeros_like(x)
+    before = np.ones_like(x, bool)
+    after = np.zeros_like(before)
+    after[0, :2] = True
+    after[1, 1] = True
+    comparison = paired_swivel({"a": (x, before)}, {"a": (y, after)})
+    assert comparison["elbow"]["n"] == 3
+    assert comparison["elbow"]["opposite"] == [1, 0]
+    assert comparison["knee"] == dict(clips=0, n=0)

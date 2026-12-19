@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from roto.scale.review import pairs, speed_peaks
+from roto.scale.review import branch_counts, pairs, speed_peaks
 
 
 def test_common_clock_speed_delay_and_miss():
@@ -21,3 +21,15 @@ def test_methods_form_unique_jobs():
     assert pairs(["plain", "team/firm"], ["team", "r3"]) == [("team", "plain"), ("r3", "plain"), ("team", "firm")]
     with pytest.raises(ValueError):
         pairs(["team/firm", "firm"], ["team", "r3"])
+    with pytest.raises(ValueError):
+        pairs(["native/firm", "firm"], ["team", "r3"])
+
+
+def test_subphase_alarms_do_not_disappear_behind_another_chain():
+    event = dict(part="right_leg", start=430, stop=471, kind="branch")
+    report = dict(events=[event, dict(event, kind="slip", part="left_leg")],
+                  branch_review=[dict(event, stop=439), dict(event, part="left_leg"),
+                                 dict(event, part="waist"), dict(event, start=472, stop=481)])
+    assert branch_counts(report) == dict(worldNative=1, worldSubphase=4, worldAdditional=3, world=4)
+    report.update(events=[], branch_review=[])
+    assert not any(branch_counts(report).values())

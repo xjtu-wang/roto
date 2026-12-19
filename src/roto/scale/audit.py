@@ -1,5 +1,6 @@
 """Paired residuals, whole-recording tails and stage-by-stage branch evidence. No optimization in this module."""
 from collections import Counter
+from time import perf_counter
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
@@ -19,7 +20,21 @@ from .overlap import metrics as crossing_metrics
 from .overlap import project
 from .review import pairs
 from .study import execute, input_motion, parser, records, robot
-from .targets import KEYS, LENGTHS, SCALES
+from .swivel import measure as measure_swivel
+from .swivel import trace as swivel_trace
+from .targets import JOINT_IDS, KEYS, LENGTHS, SCALES
+
+LIMBS = ("left_arm", "right_arm", "left_leg", "right_leg")
+
+
+def swivel(m, p):
+    """Measure source and G1 on their common anatomical landmarks, at the same human scale as local review."""
+    actual = np.zeros_like(m.joints)
+    actual[:, JOINT_IDS] = p
+    info = measure_swivel(m.joints, actual, m.source.fps)
+    traces = [swivel_trace(m.joints, actual, part) for part in LIMBS]
+    return info, dict(swivel_deg=np.column_stack([x["angle_deg"] for x in traces]),
+                      swivel_strict=np.column_stack([x["strict"] for x in traces]))
 
 # Chosen from real development events. All positions are inclusive, 120 Hz; always inspect the full clip as well.
 WINDOWS = {
@@ -203,6 +218,7 @@ def enrich(r, m, ev, goals, review, trace, q, p, R, scale, *, own=None):
 
 
 def run(record, args):
+    start = perf_counter()
     mroot = args.out / record["id"]
     spec = load(mroot / "input.json")
     if spec["input_record"] != record or spec["targets_sha256"] != file_hash(mroot / "targets.npz"):
@@ -221,7 +237,9 @@ def run(record, args):
             for k, v in parts.items():
                 np.testing.assert_allclose(z[k], v, rtol=0., atol=1.e-8)
     count = 0
+    common_s = perf_counter()-start
     for scale, method in args.pairs:
+        start = perf_counter()
         root = mroot / scale
         column = root / args.review
         sub = root / args.label
@@ -267,10 +285,14 @@ def run(record, args):
             tag = "initial" if method != "hierarchy" else "hierarchy-start"
             with np.load(root / (tag + ".npz"), allow_pickle=False) as z:
                 stages["initial"] = stage_evidence(r, m, z["qpos"], goals)
-        write_npz(sub / file, **arrays)
+        bends, angles = swivel(m, p)
+        write_npz(sub / file, **arrays, **angles)
+        limits = headroom(model, q, m.source.fps)
+        overlaps = crossings(ev, p)
         dump(dest, dict(record=record, version=args.version, source=signature, review_hash=file_hash(column / name),
                         touch=touch, stages=stages, quantization_rad=drift, trace_hash=file_hash(sub / file),
-                        phases=phases, crossings=crossings(ev, p), headroom=headroom(model, q, m.source.fps)))
+                        phases=phases, crossings=overlaps, headroom=limits, swivel=bends, common_s=common_s,
+                        audit_s=perf_counter()-start))
         count += 1
     return dict(clip=record["id"], measured=count, requested=len(args.pairs))
 

@@ -8,7 +8,7 @@ import numpy as np
 from ..quality.files import clean, dump, load
 from ..quality.source import file_hash
 from ..retarget.clip import versions
-from .review import pairs
+from .review import branch_counts, pairs
 from .study import parser, records, robot
 
 # Values with an interpretable smaller-is-better direction, evaluated with an equal vote per recording.
@@ -22,6 +22,7 @@ PAIRED = (
 )
 CROSS = ("positive", "retained", "added", "negative", "wrong", "strong", "strong_kept", "ordered_kept",
          "strong_both", "reversed")
+BENDS = ("elbow", "knee")
 
 
 def dist(prefix, x, *, tail=False):
@@ -57,6 +58,14 @@ def summarize(arrays):
                    speedPass=np.mean(speed) if len(speed) else None, speedMissing=np.sum(speed == 0.),
                    over80=np.sum(arrays["wrist"] > 80.), over20=np.sum(arrays["ankle"] > 20.),
                    wristUnder10=np.mean(arrays["wrist"] <= 10.), ankleUnder10=np.mean(arrays["ankle"] <= 10.))
+    if "swivel" in arrays:
+        for which, sl in zip(BENDS, (slice(0, 2), slice(2, 4))):
+            values = arrays["swivel"][:, sl]
+            for tag, mask in (("", np.isfinite(values)), ("Strict", arrays["observable"][:, sl])):
+                deg = values[mask]
+                metrics.update(dist(which+tag, deg, tail=True))
+                metrics[which+tag+"Opposite"] = np.count_nonzero(deg > 90.+1.e-8)
+                metrics[which+tag+"Valid"] = np.mean(mask)
     return clean(metrics)
 
 
@@ -68,6 +77,8 @@ def traces(main, audit):
         x = main[k]
         out[w], out[a] = x[:, :2], x[:, 2:]
     own = audit["own_relative"]
+    if "swivel_deg" in audit:
+        out.update(swivel=audit["swivel_deg"], observable=audit["swivel_strict"])
     out.update(ownRelW=own[:, :2], ownRelA=own[:, 2:], base=audit["team_base"], ownBase=audit["own_base"],
                upper=main["upper"], forearm=main["forearm"], leg=audit["leg_deg"], pelvisDeg=audit["pelvis_deg"],
                chestDeg=audit["chest_deg"], wristDeg=audit["wrist_deg"], ankleDeg=audit["ankle_deg"],
@@ -92,7 +103,7 @@ def report_row(record, meta, report, audit):
                 revision=version["git_commit"], verifier=report["version"]["git_commit"], policy=report["policy"],
                 exported=report["export_sha256"], frames=report["frames"], duration=report["duration_s"],
                 passed=int(report["quality_pass"]), issues=report["issues"], status=solver.get("reason"),
-                steps=solver.get("iterations"), world=report["issues"].get("branch", 0),
+                steps=solver.get("iterations"), worldAlarm=report["issues"].get("branch", 0), **branch_counts(report),
                 local=count.get("local", 0), excess=count.get("excess", 0), detour=count.get("detour", 0),
                 active=count.get("active_source", 0), suspects=local["candidates"], worstLocal=local["excursion"],
                 longArcs=len(long) if long is not None else None,
@@ -103,6 +114,10 @@ def report_row(record, meta, report, audit):
                 groundSeconds=x["ground_seconds"], selfSeconds=x["self_seconds"], checks=x["interpolated_checks"],
                 limit=x["limit_max"], tendon=x["tendon_max"], velocity=x["velocity_max"],
                 seconds=warm+solve, initSeconds=warm, solveSeconds=solve, reviewSeconds=report["review_s"],
+                auditSeconds=audit.get("audit_s"), auditSetupSeconds=audit.get("common_s"),
+                candidateReviewSeconds=meta.get("candidate_review_s", 0.),
+                candidateAuditSeconds=meta.get("candidate_audit_s", 0. if "inspected" not in meta else None),
+                retry=bool(meta.get("trigger")), changed=bool(meta.get("changed")), selected=meta.get("selected"),
                 orders=x["order_windows"], touchWindows=x["touch_windows"], quantization=audit["quantization_rad"])
 
 
@@ -129,6 +144,9 @@ def read_record(root, record, scale, method, review="review", label="audit"):
     for key in CROSS:
         cs = audit.get("crossings")
         row["cross_"+key] = sum(c[key] for c in cs) if cs is not None and all(key in c for c in cs) else None
+    for name, part in zip(BENDS, ("arm", "leg")):
+        windows = audit.get("swivel", {}).get("strict", {}).get("windows")
+        row[name+"Windows"] = (sum(w["part"].endswith(part) for w in windows) if windows is not None else None)
     heads = audit.get("headroom")
     row.update(near3=heads["any_fraction"] if heads else None,
                near1=heads["tighter"]["1"]["any_fraction"] if heads else None,
@@ -150,14 +168,26 @@ def combine(items):
     issues = sum((Counter(r["issues"]) for r in rows), Counter())
     for k in ("passed", "duration", "frames", "within80_20", "pelvisDrift", "checks", "world", "local", "excess",
               "detour", "active", "suspects", "seconds", "reviewSeconds", "orders", "touchWindows",
-              "selfSeconds", "groundSeconds"):
+              "worldNative", "worldSubphase", "worldAdditional", "worldAlarm",
+              "retry", "changed", "selfSeconds", "groundSeconds"):
         result[k] = total(k)
+    timing = ("auditSeconds", "auditSetupSeconds", "candidateReviewSeconds", "candidateAuditSeconds")
+    for k in timing:
+        result[k] = total(k) if len(values(k)) == len(rows) else None
+    # Component times are worker seconds. Exclude input conversion, shared setup and scheduling.
+    stages = ("seconds", "reviewSeconds", "auditSeconds", "candidateReviewSeconds", "candidateAuditSeconds")
+    result["measuredPerMin"] = (60*sum(result[k] for k in stages)/total("duration")
+                                if all(result[k] is not None for k in stages) else None)
     for k in ("acc", "jerk", "quiet", "added", "slip", "noiseRms", "near3", "near1", "near01"):
         result[k+"Clip"] = np.mean(values(k)) if values(k) else None
     result["nearLongest1"] = max(values("nearLongest1"), default=None)
     for name in CROSS:
         k = "cross_"+name
         result[k] = total(k) if len(values(k)) == len(rows) else None
+    for name in BENDS:
+        k = name+"Windows"
+        result[k] = total(k) if len(values(k)) == len(rows) else None
+        result[k+"Clips"] = sum(v > 0 for v in values(k)) if len(values(k)) == len(rows) else None
     for k in ("ground", "groundFrame", "self", "selfFrame", "limit", "velocity", "tendon", "jointA", "jointV",
               "worstLocal", "quantization"):
         result[k] = max(values(k), default=None)
@@ -173,6 +203,30 @@ def combine(items):
                   solver=dict(Counter(r["status"] or "other" for r in rows)),
                   clean=sum(r["passed"] and not r["suspects"] for r in rows))
     return clean(result)
+
+
+def paired_swivel(before, after):
+    """An apparent improvement can be caused by straightening the arm. Also use the shared observable set."""
+    if not before or set(before) != set(after):
+        return {}
+    rows = {}
+    for name, sl in zip(BENDS, (slice(0, 2), slice(2, 4))):
+        samples = []
+        for clip in sorted(before):
+            a, av = before[clip]
+            b, bv = after[clip]
+            common = av[:, sl] & bv[:, sl]
+            if common.any():
+                samples.append(np.stack((a[:, sl][common], b[:, sl][common])))
+        if not samples:
+            rows[name] = dict(clips=0, n=0)
+            continue
+        combined = np.hstack(samples)
+        changes = np.asarray([np.diff(np.percentile(p, 95, axis=1))[0] for p in samples])
+        rows[name] = dict(clips=len(samples), n=combined.shape[1], p95=np.percentile(combined, 95, axis=1),
+                          opposite=(combined > 90.+1.e-8).sum(1), recordingMedian=np.median(changes),
+                          better=(changes < -1.e-6).sum(), worse=(changes > 1.e-6).sum())
+    return clean(rows)
 
 
 def paired(baseline, candidate, *, iterations=10000, seed=197703):
@@ -240,13 +294,17 @@ def tabulate(args):
     methods = pairs(args.methods, args.scales)
     sets = subsets(batch)
     rows, tables, stages, windows, contacts, events = {}, {}, [], [], [], []
-    phases, crossings, headroom = [], [], []
+    phases, crossings, headroom, bends, planes = [], [], [], [], defaultdict(dict)
     for scale, method in methods:
         key = f"{scale}/{method}"
         items = []
         for rec in batch:
             row, arrays, evidence = read_record(args.out, rec, scale, method, args.review, args.label)
             items.append((row, arrays))
+            if "swivel" in arrays:
+                planes[key][row["clip"]] = (arrays["swivel"], arrays["observable"])
+                for tag, report in (("all", evidence["swivel"]), ("strict", evidence["swivel"]["strict"])):
+                    bends.extend(dict(clip=row["clip"], method=key, scope=tag, **w) for w in report["windows"])
             for stage, info in evidence["stages"].items():
                 desc = dict(clip=row["clip"], method=key, stage=stage)
                 stages.append(dict(**desc, candidates=info["candidates"], excursion=info["excursion"],
@@ -276,6 +334,9 @@ def tabulate(args):
                 ("wrist95", "ankle95", "base95", "float95", "jerkClip", "suspects", "passed")], flush=True)
     comparisons = {base: {k: paired(rows[base], rows[k], iterations=args.iterations)
                           for k in rows if k != base} for base in args.compare}
+    for base, methods in comparisons.items():
+        for k, item in methods.items():
+            item["sharedSwivel"] = paired_swivel(planes[base], planes[k])
     result = dict(version=versions(robot()), manifest_hash=file_hash(args.manifest), split=args.split,
                   bootstrap=args.iterations, samples=len(batch), summary=tables, paired=comparisons,
                   components=components(args.out, batch, sets), recordings=rows)
@@ -294,6 +355,7 @@ def tabulate(args):
     csv_file(dest / "crossings.csv", crossings)
     csv_file(dest / "headroom.csv", headroom)
     csv_file(dest / "excursions.csv", events)
+    csv_file(dest / "swivel.csv", bends)
     return result
 
 

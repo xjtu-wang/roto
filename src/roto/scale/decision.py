@@ -35,6 +35,8 @@ HARD = ("ground", "self", "velocity", "limit", "tendon")
 
 def loss(row):
     """Pseudo-Huber gives progressively less benefit near zero. No endpoint distance changes eligibility."""
+    # Score the largest excursion once. A fast event and slow travel can refer to the same motion.
+    row = dict(row, worstLocal=max(row["worstLocal"], row.get("worstLong") or 0.))
     parts = {key: weight * (math.hypot(1., row[key] / scale) - 1.) for key, (scale, weight) in SCALES.items()
              if row.get(key) is not None}
     parts.update(review=.6*row["local"] + .45*row["detour"] + .18*row["excess"] + .45*row["world"]
@@ -115,7 +117,8 @@ def reasons(old, new):
             raise ValueError("inconsistent crossing windows")
         for a, b in zip(old["crossings"], new["crossings"]):
             if (b["wrong"] > a["wrong"] or b["added"] > a["added"]+1
-                    or b["ordered_kept"] < a["ordered_kept"]-1 or b["strong_kept"] < a["strong_kept"]-1):
+                    or b["ordered_kept"] < a["ordered_kept"]-1 or b["strong_kept"] < a["strong_kept"]-1
+                    or b.get("strong_both", 0) < a.get("strong_both", 0)-1):
                 out.append("crossing_regression")
                 break
     if new["passed"] < old["passed"]:
@@ -124,8 +127,11 @@ def reasons(old, new):
         out.append("more_suspects")
     if new["worstLocal"] > old["worstLocal"] + .05:
         out.append("larger_excursion")
+    if (new.get("worstLong") or 0.) > (old.get("worstLong") or 0.) + .05:
+        out.append("larger_long_excursion")
     if (needs_retry(old) and new["suspects"] >= old["suspects"] and new["longArcs"] >= old["longArcs"]
             and new["worstLocal"] > old["worstLocal"] - .15
+            and (new.get("worstLong") or 0.) > (old.get("worstLong") or 0.) - .15
             and not any(new["issues"].get(k, 0) < n for k, n in old["issues"].items())):
         out.append("no_target_reduction")
     for k, slack in (("base95", 4.), ("chestDeg95", 2.), ("wristDeg95", 4.), ("upper95", 5.),
@@ -183,7 +189,8 @@ def decide(record, scale, args):
             raise FileExistsError("different selection or inputs")
         return dict(clip=record["id"], reused=True)
     # Charge all inspected candidates even if rejected. Avoid counting an exact reused initial export twice.
-    cost, extra = base["seconds"], 0.
+    cost = base["seconds"]
+    base_seed = load(folder/(args.initial+".json")).get("initial_sha256")
     for row in inspected[1:]:
         info = load(folder/(row["method"].split("/")[1]+".json"))
         # Patches explicitly declare their parent and alternate generation costs.
@@ -191,17 +198,21 @@ def decide(record, scale, args):
             cost += row["solveSeconds"]
             if f"{scale}/{info.get('alternate')}" not in inspected_sha:
                 cost += info.get("alternate_s", 0.)
-        elif info.get("initial_sha256") and info["initial_sha256"] == load(
-                folder/(args.initial+".json")).get("initial_sha256"):
+        elif base_seed and info.get("initial_sha256") == base_seed:
             cost += row["solveSeconds"]
+        elif base_seed and info.get("local_initial_sha256") == base_seed:
+            # The other mapping's arm seed is additional. Its local torso/leg start is already paid for.
+            cost += row["seconds"] - base["initSeconds"]
         else:
             cost += row["seconds"]
-        extra += row["reviewSeconds"]
     shutil.copyfile(original, file)
     if file_hash(file) != digest:
         raise IOError("selected export changed during copy")
     delta = perf_counter()-begin
-    dump(path, dict(**key, history=history, warm_s=cost, solve_s=delta, candidate_review_s=base["reviewSeconds"]+extra,
+    audits = [r["auditSeconds"] for r in inspected]
+    dump(path, dict(**key, history=history, warm_s=cost, solve_s=delta,
+                    candidate_review_s=sum(r["reviewSeconds"] for r in inspected),
+                    candidate_audit_s=sum(audits) if None not in audits else None,
                     trigger=needs_retry(base), changed=digest != base["exported"]))
     return dict(clip=record["id"], trigger=needs_retry(base), selected=selected, changed=digest != base["exported"])
 

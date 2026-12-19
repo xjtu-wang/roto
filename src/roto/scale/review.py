@@ -87,6 +87,20 @@ def extended_branches(v):
     return merged
 
 
+def branch_counts(report):
+    """Count a resampled alarm separately if no same-chain alarm at the output rate overlaps it.
+
+    Native alarms are kept intact even if one broad 30 Hz event touches several. Counts describe
+    detector output. An event on one leg cannot account for simultaneous rotation of the waist.
+    """
+    native = [e for e in report["events"] if e["kind"] == "branch"]
+    sub = report["branch_review"]
+    extra = sum(not any(a["part"] == b["part"] and max(a["start"], b["start"]) <= min(a["stop"], b["stop"])
+                        for a in native) for b in sub)
+    return dict(worldNative=len(native), worldSubphase=len(sub), worldAdditional=extra,
+                world=len(native)+extra)
+
+
 def measure(v, report, targets, scale):
     """All FK comes from the reloaded float32 export. Measurements have no access to optimizer residuals."""
     r, m = v.r, report["metrics"]
@@ -134,8 +148,9 @@ def measure(v, report, targets, scale):
     reasons = Counter(e["kind"] for e in report["events"] if e["kind"] != "endpoint")
     if not report["source_floor_known"]:
         reasons["floor_unknown"] += 1
-    if report["branch_review"] and not reasons["branch"]:
-        reasons["branch"] = len(report["branch_review"])
+    report["branch_counts"] = branch_counts(report)
+    if report["branch_counts"]["world"]:
+        reasons["branch"] = report["branch_counts"]["world"]
     report["issues"] = dict(reasons)
     report["quality_pass"] = not reasons
     return traces
@@ -196,6 +211,8 @@ def review(record, scale, mode, args):
 def pairs(methods, scales):
     out = []
     for m in methods:
+        if "/" in m and m.split("/", 1)[0] not in scales:
+            raise ValueError("method specifies a scale outside this study")
         for s in scales:
             if m.startswith(s + "/"):
                 out.append((s, m[len(s) + 1:]))
