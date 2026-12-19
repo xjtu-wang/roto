@@ -23,6 +23,8 @@ LAFAN1 and AMASS SMPL-X. It replays exported trajectories, compares IK paths and
 For three spatial mappings on the same recording clock, see the [G1 Scale study](docs/g1_scale.md).
 It offers a single-clip runner, soft wrist and ankle tracking, paired controls, independent checks and G1 archives.
 The regular `roto` commands keep the original solver and output contract.
+For gesture tracking and paired diagnostics see the [G1 quick start in Chinese](docs/g1_start_zh.md)
+and the [hand motion study](studies/g1-wrist-path/README.md).
 
 ## Install
 
