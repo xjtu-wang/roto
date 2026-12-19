@@ -410,6 +410,20 @@ COSTS["feet"] = replace(COSTS["edge"], ankle_axis=80.)
 COSTS["position"] = MotionCost(Weights(42000., 80000.), horizon_s=0., direction=0., proximity=0.)
 
 
+def endpoint_precision(cost, factor):
+    """Vary only the endpoint position term. Keep the velocity precision w * horizon² fixed."""
+    if not np.isfinite(factor) or factor <= 0.:
+        raise ValueError("expected a positive precision multiplier")
+    w = cost.tracking
+    return replace(cost, tracking=replace(w, wrist=w.wrist*factor, ankle=w.ankle*factor),
+                   horizon_s=cost.horizon_s / np.sqrt(factor))
+
+
+for _name in ("position", "edge", "feet"):
+    COSTS[_name+"-half"] = endpoint_precision(COSTS[_name], .5)
+    COSTS[_name+"-double"] = endpoint_precision(COSTS[_name], 2.)
+
+
 def ablations(cost):
     """Remove one term at a time, leaving the measured seed, clock, references and SQP budget unchanged."""
     w = cost.tracking
